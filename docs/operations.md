@@ -12,15 +12,15 @@
 
 ### 预构建镜像
 
-`cloudex-api`、`cloudex-agent`、`cloudex-web` 和 `cloudex-workspace` 在 `ghcr.io/coachpo` 下使用相同的 Cloudex 发布标签，每个镜像均支持 `linux/amd64` 和 `linux/arm64`。推送 `v*` Git 标签时发布对应的镜像标签、`sha-<完整提交>` 和 `latest`。Git 标签中的连续非法镜像标签字符会替换成连字符，例如 `v0.0.4+rebuild` 对应 `v0.0.4-rebuild`。正式 SemVer 版本另有 `<主>.<次>.<修订>` 和 `<主>.<次>` 别名，预发布版本另有带预发布后缀的版本别名。手动构建只使用 `manual-<完整提交>`。[镜像发布工作流](../.github/workflows/docker-images.yml)
+`cloudex-api`、`cloudex-agent`、`cloudex-web` 和 `cloudex-workspace` 在 `ghcr.io/coachpo` 下使用相同的 Cloudex 发布标签，每个镜像均支持 `linux/amd64` 和 `linux/arm64`。推送 `v*` Git 标签时发布对应的镜像标签、`sha-<完整提交>` 和 `latest`。[镜像发布工作流](../.github/workflows/docker-images.yml)
 
-Workspace 镜像在两种架构的原生 runner 上分别构建，核对镜像内 `codex --version` 与控制面固定的 `codexupstream.CodexClientVersion` 一致，再运行网关受控验收。两种架构均通过且 APP 镜像均构建成功后，工作流先发布 workspace 的多架构标签，再发布 APP 标签。升级 Codex 时同步修改 `docker/Dockerfile.workspace` 的 `CODEX_VERSION` 和 `CodexClientVersion`，只改一处会使发布失败。[候选镜像验收](codex-gateway-e2e.md#镜像与分机验证) · [Codex 构建版本](../docker/Dockerfile.workspace) · [控制面客户端版本](../apps/api/internal/codexupstream/client.go)
+升级 Codex 时同步修改 `docker/Dockerfile.workspace` 的 `CODEX_VERSION` 和 `CodexClientVersion`，只改一处会使发布失败。[候选镜像验收](codex-gateway-e2e.md#镜像与分机验证) · [Codex 构建版本](../docker/Dockerfile.workspace) · [控制面客户端版本](../apps/api/internal/codexupstream/client.go)
 
 ### 默认工作镜像
 
 预构建的 `cloudex-api` 默认引用同一提交的 `ghcr.io/coachpo/cloudex-workspace:sha-<完整提交>`，手动构建引用 `manual-<完整提交>`。在各 Host 拉取控制面实际使用的镜像引用，并在控制台确认镜像就绪。控制面只检查 Host 上已有的镜像。
 
-从源码使用 Compose 构建时，`CLOUDEX_WORKSPACE_IMAGE` 同时指定工作镜像的构建标签和 `api` 内置的默认引用，默认值为 `cloudex/workspace:local`。修改后重新构建 `workspace-image` 和 `api`。[Compose 配置](../compose.yaml) · [环境变量示例](../.env.example)
+从源码使用 Compose 构建时，`CLOUDEX_WORKSPACE_IMAGE` 同时指定工作镜像的构建标签和 `api` 内置的默认引用。修改后重新构建 `workspace-image` 和 `api`。[Compose 配置](../compose.yaml) · [环境变量示例](../.env.example)
 
 管理员在 **设置** 保存的镜像引用优先于内置默认值。切换前在各 Host 准备目标镜像，并确认就绪。已有 Workspace 继续使用创建时的镜像引用，在所在 Host 保留对应镜像。
 
@@ -38,12 +38,12 @@ docker compose exec api cloudex-server reset-admin
 
 ### 配置两条网络路径
 
-- **默认 Compose 的本机 Host。** 使用 HTTP 回环控制台且 `CLOUDEX_GATEWAY_ORIGIN` 留空时，Workspace 在 Docker 私网通过 `http://cloudex-gateway:8081` 直连控制面。该端口只在 Workspace 网络监听，服务 `/g/v1`，不发布到宿主机。控制台、SSH Gateway、Agent 和 OAuth 回调在管理网络监听，沿用各自的宿主机端口绑定。若旧 Compose 的 `gateway` 容器仍在运行，移除该容器以释放 `cloudex-gateway` 网络别名。
+- **默认 Compose 的本机 Host。** 使用 HTTP 回环控制台且 `CLOUDEX_GATEWAY_ORIGIN` 留空时，Workspace 在 Docker 私网通过 `http://cloudex-gateway:8081` 直连控制面。该端口只在 Workspace 网络监听，服务 `/g/v1`，不发布到宿主机。控制台、SSH Gateway、Agent 和 OAuth 回调在管理网络监听，沿用各自的宿主机端口绑定。
 - **自定义入口与远程 Host。** 将 `CLOUDEX_GATEWAY_ORIGIN` 设为所有需要使用托管授权的容器可解析、可通过受信任 TLS 连接的 HTTPS Origin，例如 `https://gateway.example.net`。留空时优先使用 HTTPS 控制台 Origin。自定义入口将 `/g/v1/` 原路径转给 Go 控制面，允许 WebSocket 升级和长连接，关闭 SSE 缓冲和代理自动重试。容器须信任该入口的证书链。远程 Host 需要可达的 HTTPS 入口，不能使用 Compose 的本机网络别名。从工作容器验证 DNS、TLS 和响应流。[配置示例](../.env.example) · [网关接口](api.md#workspace-推理网关)
 
 若只启用了默认 Compose 的本机 HTTP 网关，远程 Host 上的 Workspace 仍可创建并使用 SSH、Git 和 Web Terminal，但新增或更改授权绑定会返回 `gateway_not_configured`。先配置该容器可达且信任的 HTTPS 推理入口，再重试绑定。
 
-控制面需要能直接连接所选上游的 HTTPS 端点。上游 SSE 使用 HTTP/1.1，换绑准入覆盖请求写入连接的时点。入口反向代理只负责容器到控制面的链路。
+控制面需要能直接连接所选上游的 HTTPS 端点。入口反向代理只负责容器到控制面的链路。
 - **浏览器到授权回调。** 浏览器回调方式默认使用 `http://127.0.0.1:1455/auth/callback`，Compose 只在控制面宿主回环发布。默认端口已占用时，用 `CLOUDEX_OAUTH_CALLBACK_PORT=1457` 并匹配本地隧道。若浏览器运行在另一台机器上且要自动完成回调，请先在浏览器所在机器运行下列命令。SSH 目的地是控制面宿主，工作容器所在的 Docker Host 无需访问回调端口。[手动提交回调 URL](#手动提交回调-url) · [回环回调转发](https://learn.chatgpt.com/docs/auth#fallback-forward-the-localhost-callback-over-ssh)
 
 ```sh
@@ -62,15 +62,13 @@ ssh -N -L 127.0.0.1:1455:127.0.0.1:1455 user@control-plane-host
 codex exec --skip-git-repo-check --json 'Return CLOUDEX_OK.'
 ```
 
-在固定客户端与受控假上游中验收协议和转发，再分别按两种渠道的[公开支持边界](codex-gateway.md#上游公开支持边界)核实真实环境。登录、模型目录、建立连接、完成工具往返和最终 `response.completed` 各自对应不同验证阶段。[验收矩阵](codex-gateway-e2e.md)
-
 #### 手动提交回调 URL
 
 两种浏览器登录均可使用。先在 Cloudex 发起授权并在 OpenAI 完成登录。若跳转到 `127.0.0.1` 后浏览器显示无法连接，从地址栏复制完整 URL，回到发起授权的控制台，选择 **手动提交回调 URL**，粘贴并提交，再核对身份并确认保存。管理员电脑无需监听回环端口或建立 SSH 隧道。此入口使用原授权的 `redirect_uri`，OpenAI 对两条渠道的手动提交方式的正式支持均未确认。
 
 ### 配置 Codex 启动文件
 
-在 **设置 → Codex 配置** 编辑 `config.toml` 和 `AGENTS.md` 并保存。所有绑定授权且使用支持启动配置下发的工作镜像的 Workspace 共用这两份文件。保存后，新启动的 Codex 会话使用最新配置，Codex Desktop 重新连接远端 App Server 后生效。后续保存无需重建 Workspace。
+在 **设置 → Codex 配置** 编辑 `config.toml` 和 `AGENTS.md` 并保存。所有绑定授权的 Workspace 共用这两份文件。保存后，新启动的 Codex 会话使用最新配置，Codex Desktop 重新连接远端 App Server 后生效。后续保存无需重建 Workspace。
 
 Codex 或 Codex Desktop 写入 `CODEX_HOME/config.toml` 的内容会在下一次启动时被控制台保存的内容覆盖。需要信任项目时，把信任配置保存到控制台的 `config.toml`。
 
@@ -83,7 +81,7 @@ trust_level = "trusted"
 
 - **需重新授权。** 对受影响授权选择重新授权，使用原注册和同一已验证身份。刷新结果未知时需重新授权，以免再次使用可能已轮换的旧 refresh token。
 - **绑定成功，容器待准备。** 在 Host 详情核对连接，在 Workspace 查看容器的实际状态。Host 恢复后控制面会重新检查容器和凭据安装。配置过 HTTPS Origin 后，仍无推理响应时，先从工作容器排查网关 DNS、服务器证书和反代。
-- **换绑或轮换后恢复会话。** 等实例凭据就绪后，重启 Codex CLI 或让 Codex Desktop 重新连接远端 App Server。在同一容器中切回同一份授权的同一代次后，打开原会话即可用新凭据续聊。重授权会开启新的会话空间，容器重建会丢弃原会话文件。[换绑和上下文](codex-gateway.md#换绑和上下文)
+- **换绑或轮换后恢复会话。** 等实例凭据就绪后，重启 Codex CLI 或让 Codex Desktop 重新连接远端 App Server。[换绑和上下文](codex-gateway.md#换绑和上下文)
 - **推理提交结果未知。** 原上游可能仍在执行，也可能已完成。网关会拒绝原运行中的自动重发。检查本地工具是否已产生副作用，再决定是否从新的客户端运行发起请求。
 - **断开授权。** 先查看受影响的 Workspace。断开立即停止本地转发，保留 Workspace 的绑定供识别影响范围。远端撤权结果未知时，控制台显示本地已断开、远端未确认。删除授权前先解除所有绑定。
 - **套餐限流。** `subscription_sharing_usage_limit_exceeded` 表示本次授权的用量请求被拒，`subscription_sharing_usage_unavailable` 表示用量服务暂不可用。按当前授权恢复，保留服务报告的重试信息，其他授权仍按自己的状态工作。[错误与恢复契约](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)

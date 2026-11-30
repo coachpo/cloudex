@@ -31,4 +31,3 @@ Cloudex 由一个控制面管理多台 Docker Host。Agent 模式由 Host 主动
 - [ADR 0007](docs/adr/0007-host-removal.md)记录 Host 移除时的历史取舍与资源归属边界。
 - [ADR 0008](docs/adr/0008-codex-startup-settings.md)记录全局 Codex 启动配置的下发边界。
 - [ADR 0002](docs/adr/0002-workspace-repository-credential.md)记录 HTTPS 仓库令牌的使用范围、可见性与撤销边界。
-- [运维](docs/operations.md)说明部署、Host 注册、故障恢复和数据保留。

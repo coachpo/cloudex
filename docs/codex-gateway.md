@@ -19,9 +19,9 @@ Cloudex 由同一个 Go 控制面持有上游授权，并向工作容器提供 R
 
 ## 启动配置
 
-每次启动时，启动器先用实例凭据读取当前授权的模型目录，再从 `GET /g/v1/codex-settings` 获取控制台保存的两份全局文件。启动器在当前授权代次的 `CODEX_HOME` 原样写入 `config.toml` 与非空的 `AGENTS.md`。清除配置后，启动器写入空的 `config.toml` 并删除原有的 `AGENTS.md`。网关只读取控制面保存的文件。
+每次启动时，启动器先用实例凭据读取当前授权的模型目录，再从 `GET /g/v1/codex-settings` 获取控制台保存的两份全局文件。启动器在当前授权代次的 `CODEX_HOME` 原样写入 `config.toml` 与非空的 `AGENTS.md`。清除配置后，启动器写入空的 `config.toml` 并删除原有的 `AGENTS.md`。
 
-启动器通过 `-c` 设置 Cloudex provider、凭据存储、目录快照和默认模型。管理员在 `config.toml` 指定的 `model` 如在当前目录中，就作为默认模型，否则取目录第一项。启动器保留管理员的环境过滤规则，并在 `shell_environment_policy.exclude` 或 `shell_environment_policy.filters` 中排除 `CLOUDEX_GATEWAY_TOKEN`。未绑定 Workspace 的 App Server 可在无管理员配置、无实例凭据的情况下建立协议连接。[设置接口](api.md#codex-启动配置) · [运维](operations.md#配置-codex-启动文件) · [ADR 0008](adr/0008-codex-startup-settings.md)
+管理员在 `config.toml` 指定的 `model` 如在当前目录中，就作为默认模型，否则取目录第一项。启动器保留管理员的环境过滤规则，并在 `shell_environment_policy.exclude` 或 `shell_environment_policy.filters` 中排除 `CLOUDEX_GATEWAY_TOKEN`。未绑定 Workspace 的 App Server 可在无管理员配置、无实例凭据的情况下建立协议连接。[设置接口](api.md#codex-启动配置) · [运维](operations.md#配置-codex-启动文件) · [ADR 0008](adr/0008-codex-startup-settings.md)
 
 ## 授权身份和刷新
 
@@ -37,8 +37,6 @@ Cloudex 由同一个 Go 控制面持有上游授权，并向工作容器提供 R
 
 Codex 启动器按授权 ID 和授权代次选择容器内的会话空间。同一容器切回同一份授权的同一代次后，重启客户端或重新连接 Desktop 可以打开该授权下原来的会话。重授权使用新的会话空间，容器重建会丢弃原容器的会话文件。
 
-启用会话恢复需要控制面与 Workspace 镜像都支持在凭据安装请求及确认中传输授权 ID。以 Agent 接入的 Host 还需要支持该协议的 Host Agent。升级此协议时，应使用支持该协议的新 Workspace 镜像重建旧容器后再启用推理。
-
 运行实例凭据仅存于容器的临时挂载，控制面持久化其摘要与安装状态。持有实例凭据的进程能在撤销前使用该绑定的推理能力；访问位置无法单凭 Bearer 证明。[实例生命周期](workspace-lifecycle.md#codex-授权和运行实例)
 
 ## 流式转发
@@ -47,7 +45,7 @@ Codex 启动器按授权 ID 和授权代次选择容器内的会话空间。同�
 
 生成尚未提交时，上游明确拒绝 Upgrade、返回无效升级响应，或 ChatGPT 握手返回 `403 subscription_sharing_route_not_supported`，网关会用 `426` 让固定版客户端以同一授权和同一模型回退 HTTP/SSE。其他权限失败和限流保留上游语义。已写出生成，或因断线、进程退出而无法确定是否写出时，网关记录该次提交，防止客户端自动改用另一传输重复发出请求。客户端明确引用上一轮交付的响应或工具调用才能推进相关续写。同一 turn 内的压缩收到 `response.completed` 后结束其上下文窗口，网关按客户端轮次元数据中的 `request_kind` 和 `window_number` 只接受一次进入下一窗口的续写。压缩未完成，或重放压缩及其后的续写时，网关仍按提交结果未知拒绝。[固定版 Codex 请求元数据](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/core/src/responses_metadata.rs)
 
-上游成功响应缺少 `Content-Type` 时，网关先在有限字节和时限内确认首个 Responses SSE 事件，支持 LF、CRLF、CR 换行和流首的 UTF-8 BOM，再以 `text/event-stream` 向客户端转发事件。仅用 SSE 事件名标识的 Responses 事件会补齐客户端所需的 JSON `type`。无法确认流格式时保留提交结果未知的状态。HTTP 和流内错误保留上游错误种类、适用字段和重试信息。只有 `response.completed` 表示完成。流内失败、未完成、中断或提前断流分别保留实际状态，缺少上游 usage 时将用量视为未知。[固定版 Codex 回退逻辑](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/core/src/responses_retry.rs) · [上游错误与恢复](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
+上游成功响应缺少 `Content-Type` 时，网关先在有限字节和时限内确认首个 Responses SSE 事件，再以 `text/event-stream` 向客户端转发事件。仅用 SSE 事件名标识的 Responses 事件会补齐客户端所需的 JSON `type`。无法确认流格式时保留提交结果未知的状态。HTTP 和流内错误保留上游错误种类、适用字段和重试信息。只有 `response.completed` 表示完成。流内失败、未完成、中断或提前断流分别保留实际状态，缺少上游 usage 时将用量视为未知。[固定版 Codex 回退逻辑](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/core/src/responses_retry.rs) · [上游错误与恢复](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
 ## 上游公开支持边界
 
 - **Sign in with Codex。** 官方文档覆盖在本人远端机器运行官方客户端的登录方式。App Server 文档说明已有本地或开源应用可继续使用其认证，建议迁移到 SIWC，商业或托管服务不在其许可范围内。公开资料对新第三方网关直接复用第一方 Codex 注册、长期持有多个授权并直连 Codex 后端的正式支持未确认。[官方远端登录](https://learn.chatgpt.com/docs/auth#login-on-headless-devices) · [App Server 认证说明](https://learn.chatgpt.com/docs/app-server#auth-endpoints)

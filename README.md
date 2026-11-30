@@ -4,7 +4,7 @@ Cloudex 是自托管的多主机 AI Coding Workspace 平台。管理员选择 Do
 
 ## 项目现状
 
-项目尚未投入使用，面向单个可信管理员。控制台可以查看各 Host 的容量、镜像和 Workspace 状态。磁盘预留用于放置，容器没有磁盘硬配额。控制面无法判断 Codex Desktop 的当前 Turn 是否空闲。数据保留政策见[贡献指南](CONTRIBUTING.md#兼容与迁移)。
+项目尚未投入使用，面向单个可信管理员。磁盘预留用于放置，容器没有磁盘硬配额。控制面无法判断 Codex Desktop 的当前 Turn 是否空闲。数据保留政策见[贡献指南](CONTRIBUTING.md#兼容与迁移)。
 
 ## 启动
 
