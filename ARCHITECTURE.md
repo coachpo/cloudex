@@ -4,6 +4,8 @@ Cloudex 由一个控制面管理多台 Docker Host。Agent 模式由 Host 主动
 
 ## 模块与数据流
 
+仓库有两个单元：[apps/api](apps/api) 是 Go 模块，构建控制面和 Host Agent；[apps/web](apps/web) 是 Next.js 控制台。工作镜像由 [docker](docker) 目录构建，不属于单元。默认 Compose 在控制面宿主运行控制面、本机 Agent 和控制台，远程 Host 运行 Agent 或由控制面经 SSH 直连。[控制面 Compose](compose.yaml) · [远程 Agent Compose](compose.agent.yaml)
+
 | 模块 | 职责与边界 |
 |---|---|
 | [Web 控制台](apps/web) | 提供 Host 管理、Workspace 放置与生命周期、SSH 接入、终端和 Git 快照。浏览器向同源控制面发起请求。 |

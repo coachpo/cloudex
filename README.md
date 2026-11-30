@@ -31,9 +31,15 @@ docker compose up -d --build
 4. 在 **设置 → SSH 公钥** 添加客户端公钥，再按[连接步骤](docs/operations.md#通过-ssh-连接-workspace)验证两层主机密钥并打开 `/workspace/project`。也可以在 **Web terminal** 打开 Shell。
 5. 使用托管 Codex 时，在设置页添加授权，再在 Workspace 设置中绑定。默认 Compose 自动为本机 Host 提供 Docker 私网内的推理入口。远程 Host 的网络配置见 [Codex 网关](docs/operations.md#codex-网关)。
 
+## 单元
+
+- [控制面与 Host Agent](apps/api)
+- [Web 控制台](apps/web)
+
 ## 文档
 
 - [架构与契约](ARCHITECTURE.md)涵盖模块边界、术语、接口和决策记录。
 - [运维](docs/operations.md)涵盖管理员账号、Codex 网关、远程 Host 注册、调度、数据保留和恢复。
 - [贡献指南](CONTRIBUTING.md)说明开发、文档、验证和提交约定。
+- [项目约束](CONSTRAINTS.md)登记纳入管理的设计约束。
 - [变更记录](CHANGELOG.md)按历史记录用户可见的变化。
