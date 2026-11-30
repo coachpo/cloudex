@@ -33,7 +33,7 @@
 - 生产目标上的每一次破坏性操作或迁移，都需要用户对该目标和该操作的明确指示。
 - 本节只免除非生产数据操作的确认，不授权部署或其他外部写入。
 
-工作假设：项目尚未投入使用，没有生产部署、须保留的数据、升级义务或恢复义务，本文因此没有列出生产标识。任务给出部署记录、生产配置、真实业务数据或明确目标说明时，按实际目标重新判定。不能仅凭 `main`、回环入口、Compose 的卷名或 `CLOUDEX_MASTER_KEY` 变量名判定部署性质。仓库没有登记远程部署环境；`ghcr.io/coachpo` 下的镜像由[发布工作流](.github/workflows/docker-images.yml)写入，属于发布。
+工作假设：项目尚未投入使用，没有生产部署、须保留的数据、升级义务或恢复义务，本文因此没有列出生产标识。任务给出部署记录、生产配置、真实业务数据或明确目标说明时，按实际目标重新判定。不能仅凭 `main`、回环入口、Compose 的卷名或 `CLOUDEX_MASTER_KEY` 变量名判定部署性质。仓库没有登记远程部署环境；`ghcr.io/coachpo` 下的镜像由[发布工作流](.github/workflows/docker-images.yml)写入，属于发布，已发布的版本标签和镜像不构成生产部署。
 
 在这一假设下，现有环境均按非生产处理，数据零保留：任务指向的环境可完全删除重建，无需备份、升级测试或兼容路径。零保留不授权对远程环境的写入，这类写入仍按[操作授权](#操作授权)执行。[投入使用](docs/operations.md#投入使用)时必须更新本条，并登记生产标识。
 
@@ -68,5 +68,5 @@
 
 ## 仓库操作入口
 
-- 不手改或提交 `node_modules/`、`.next/`、`next-env.d.ts`、`*.tsbuildinfo` 或本地运行数据。前端依赖以 `apps/web/package.json` 与锁文件为准；数据库结构的维护入口是 `apps/api/internal/store/migrations/`，不是运行中的 SQLite 文件。
+- 不手改或提交 `node_modules/`、`.next/`、`next-env.d.ts` 和 `*.tsbuildinfo`。本地运行数据不提交，按非生产数据处理，见[环境与数据操作](#环境与数据操作)。前端依赖以 `apps/web/package.json` 与锁文件为准；数据库结构的维护入口是 `apps/api/internal/store/migrations/`，不是运行中的 SQLite 文件。
 - 涉及生命周期、SSH 凭据或备份恢复时先读[架构](ARCHITECTURE.md)与[运维](docs/operations.md)。
