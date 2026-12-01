@@ -8,7 +8,7 @@ Cloudex 是自托管的多主机 AI Coding Workspace 平台。管理员选择 Do
 
 ## 启动
 
-准备 Linux Docker Engine 28+ 和 Docker Compose 2.33.1+。macOS 可使用运行 Linux 容器的独立 Docker 环境。Remote SSH 已在标准 rootful Docker 上验证。默认 Compose 通过 `gw_priority` 将宿主机发布端口保留在控制面的管理网络。[Docker 网络配置](https://docs.docker.com/reference/compose-file/container-spec/#gw_priority)
+准备 Linux Docker Engine 28+ 和 Docker Compose 2.33.1+。macOS 可使用运行 Linux 容器的独立 Docker 环境。Remote SSH 已在标准 rootful Docker 上验证。
 
 首次安装且尚无配置时运行以下命令。
 
