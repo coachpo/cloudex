@@ -1,8 +1,11 @@
 # 运维
 
+> **读取时机**：处理涉及生命周期、SSH 凭据或备份恢复的任务之前
+> **适用路径**：`apps/api/internal/control/**`、`apps/api/internal/runtime/**`、`apps/api/internal/agentlink/**`、`apps/api/internal/store/workspaces.go`、`apps/api/internal/store/reservations.go`、`apps/api/internal/store/ssh*.go`、`apps/api/internal/hostssh/**`、`apps/api/internal/hostmanager/**`、`apps/api/internal/remote/**`、`apps/api/internal/httpapi/workspaces.go`、`apps/api/internal/httpapi/ssh*.go`、`apps/web/components/lifecycle.tsx`、`apps/web/components/host-ssh-form.tsx`、`docker/workspace-control.py`、`docker/workspace-sshd.sh`、`docker/sshd_config`、`compose.yaml`、`compose.agent.yaml`；其他涉及生命周期、SSH 凭据或备份恢复的任务按主题
+
 ## 安装与入口
 
-首次安装按 [README](../README.md#启动) 构建工作镜像并启动 Compose。默认 Web 入口只绑定宿主机回环地址。远程访问优先使用 SSH 隧道，避免直接公开 Web、Gateway 或 Codex App Server。
+首次安装按 [README](../README.md#启动) 构建工作镜像并启动 Compose。远程访问优先使用 SSH 隧道，避免直接公开 Web、Gateway 或 Codex App Server。
 
 使用 HTTPS 反向代理或更改 Web 端口时，把 `CLOUDEX_ORIGIN` 设为浏览器实际使用的 Origin，并允许 WebSocket 升级。Gateway 绑定地址须为宿主机具体的回环、局域网或 Mesh VPN IPv4 地址。各 Host 使用专用 Docker bridge。端口、环境变量和挂载默认值见[配置示例](../.env.example)、[控制面 Compose](../compose.yaml) 和[远程 Agent Compose](../compose.agent.yaml)。
 
@@ -12,15 +15,13 @@
 
 ### 预构建镜像
 
-`cloudex-api`、`cloudex-agent`、`cloudex-web` 和 `cloudex-workspace` 在 `ghcr.io/coachpo` 下使用相同的 Cloudex 发布标签，每个镜像均支持 `linux/amd64` 和 `linux/arm64`。推送 `v*` Git 标签时发布对应的镜像标签、`sha-<完整提交>` 和 `latest`。[镜像发布工作流](../.github/workflows/docker-images.yml)
+推送 `v*` Git 标签发布预构建镜像。`ghcr.io/coachpo` 下的各镜像使用相同的 Cloudex 发布标签，镜像名称、平台和标签规则见[镜像发布工作流](../.github/workflows/docker-images.yml)。
 
 升级 Codex 时同步修改 `docker/Dockerfile.workspace` 的 `CODEX_VERSION` 和 `CodexClientVersion`，只改一处会使发布失败。[候选镜像验收](codex-gateway-e2e.md#镜像与分机验证) · [Codex 构建版本](../docker/Dockerfile.workspace) · [控制面客户端版本](../apps/api/internal/codexupstream/client.go)
 
 ### 默认工作镜像
 
 预构建的 `cloudex-api` 默认引用同一提交的 `ghcr.io/coachpo/cloudex-workspace:sha-<完整提交>`，手动构建引用 `manual-<完整提交>`。在各 Host 拉取控制面实际使用的镜像引用，并在控制台确认镜像就绪。控制面只检查 Host 上已有的镜像。
-
-从源码使用 Compose 构建时，`CLOUDEX_WORKSPACE_IMAGE` 同时指定工作镜像的构建标签和 `api` 内置的默认引用。修改后重新构建 `workspace-image` 和 `api`。[Compose 配置](../compose.yaml) · [环境变量示例](../.env.example)
 
 管理员在 **设置** 保存的镜像引用优先于内置默认值。切换前在各 Host 准备目标镜像，并确认就绪。已有 Workspace 继续使用创建时的镜像引用，在所在 Host 保留对应镜像。
 

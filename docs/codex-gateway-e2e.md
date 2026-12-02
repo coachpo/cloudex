@@ -1,10 +1,10 @@
 # Codex 网关验收
 
-默认验收的客户端为 Codex `0.172.0`，对应 Codex 上游源码提交 `3d86e43b075adeba2193ec5c22ac92f55afd82e6`。先在被测入口运行 `codex --version`。本机执行的固定二进制、隔离 Docker 镜像内的客户端、真实部署中的远程 Host 是三种验证环境，分别记录。
+默认验收的客户端是 [`CodexClientVersion`](../apps/api/internal/codexupstream/client.go) 固定的 Codex 版本。先在被测入口运行 `codex --version`。本机执行的固定二进制、隔离 Docker 镜像内的客户端、真实部署中的远程 Host 是三种验证环境，分别记录。
 
 ## 固定客户端与受控上游
 
-从 `apps/api` 运行下列测试。二进制应来自官方固定版发行。测试使用隔离的临时 home、合成授权和本地假上游。[固定客户端验收源码](../apps/api/cmd/server/gateway_acceptance_test.go) · [Codex 0.172.0 发行](https://github.com/openai/codex/releases/tag/rust-v0.172.0)
+从 `apps/api` 运行下列测试。二进制应来自官方固定版发行。测试使用隔离的临时 home、合成授权和本地假上游。[固定客户端验收源码](../apps/api/cmd/server/gateway_acceptance_test.go) · [Codex 发行](https://github.com/openai/codex/releases)
 
 ```sh
 CLOUDEX_TEST_CODEX_BIN=/absolute/path/to/codex go test -count=1 -v ./cmd/server -run '^TestPinnedCodexGatewayMatrix$/native'
@@ -58,6 +58,12 @@ CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_GATEWAY_DNS=host.docker.internal \
 
 分机验收时保持浏览器、控制面和 Docker Host 的网络路径可区分。Agent mTLS 与 SSH 直连分别跑一次。在工作容器内验证 DNS、TLS、Upgrade、SSE flush、`codex --version`、`codex exec` 及 `codex app-server`。浏览器回环须到达控制面宿主。[Docker 验证入口](../CONTRIBUTING.md#docker-验收) · [网络配置](operations.md#配置两条网络路径)
 
+浏览器回环直达和经 SSH 转发的回调从 `apps/api` 运行以下测试验证，需要本机回环上有空闲的已注册回调端口。
+
+```sh
+CLOUDEX_TEST_GATEWAY_LOOPBACK=1 go test -count=1 -v ./cmd/server -run '^TestGrantGatewayLoopbackCallback$'
+```
+
 受控 Host 接入测试使用真实 mTLS、SSH 和 Docker，在同一个隔离 daemon 上建立两条独立的连接。它验证凭据安装、确认重试、轮换、旧安装拒绝及 Stop / Start 后的 tmpfs。已构建上述镜像时，将 `DOCKER_HOST` 指向该 daemon 的 Unix socket，从 `apps/api` 运行。[Host 接入测试](../apps/api/internal/agentlink/gateway_credential_test.go)
 
 ```sh
@@ -66,7 +72,15 @@ DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
   go test -count=1 -v ./internal/agentlink -run '^TestGatewayCredentialHostRoutes$'
 ```
 
-覆盖 Create、Start、Stop、Rebuild、Reset、Delete、主动轮换、控制面重启、Host 离线和迟到安装确认。每个案例分别记录实际 Docker ID、启动标记、凭据状态及假上游收到的身份和生成次数。旧凭据和连接在相应边界失效。Host 恢复后仅当前实例与绑定获得可用凭据。
+[控制面生命周期测试](../apps/api/cmd/server/gateway_lifecycle_test.go)覆盖 Create、Start、Stop、Rebuild、Reset、Delete、主动轮换、控制面重启、Host 离线和迟到安装确认，同样从 `apps/api` 运行：
+
+```sh
+DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
+  CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_SSH_NETWORK=cloudex-gateway-test \
+  go test -count=1 -v ./cmd/server -run '^TestDockerGatewayCredentialLifecycle$'
+```
+
+每个案例分别记录实际 Docker ID、启动标记、凭据状态及假上游收到的身份和生成次数。旧凭据和连接在相应边界失效。Host 恢复后仅当前实例与绑定获得可用凭据。
 
 验收默认 Compose 时，从工作容器所在网络请求默认推理入口的 `/g/v1/models`。使用无效实例凭据时，应收到 `401 invalid_gateway_credential`，可据此确认 DNS、HTTP 路由和网关鉴权已接通。再检查同一容器无法连接控制台、共享 SSH Gateway、Agent 或 OAuth 回调的管理端口，同时确认这些入口仍可从原先配置的宿主机地址访问，且推理端口未发布到宿主机。需要确认推理时，使用绑定合成授权的实际 Workspace 完成工具往返并收到 `response.completed`。
 
@@ -101,7 +115,7 @@ DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
 
 ### 受控执行记录
 
-固定版原生二进制与隔离 Colima Docker 内的工作镜像均运行 `codex-cli 0.172.0`。原生矩阵 9 项和 Docker 矩阵 10 项均通过。Docker 客户端经真实 tmpfs 安装和 `codex` 启动器，通过 TLS 连接宿主上的 Go 路由。假上游记录如下。[客户端验收源码](../apps/api/cmd/server/gateway_acceptance_test.go)
+隔离 Colima Docker 内的工作镜像运行 `codex-cli 0.172.0`，Docker 矩阵 10 项通过。Docker 客户端经真实 tmpfs 安装和 `codex` 启动器，通过 TLS 连接宿主上的 Go 路由。假上游记录如下。[客户端验收源码](../apps/api/cmd/server/gateway_acceptance_test.go)
 
 | 渠道 | 传输 | 实际目标路径 | 合成身份及模型 | 工具结果与终态 |
 |---|---|---|---|---|

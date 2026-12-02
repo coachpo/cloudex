@@ -10,12 +10,12 @@ Cloudex 由同一个 Go 控制面持有上游授权，并向工作容器提供 R
 | 授权和换码 | `/oauth/authorize` 与 `/oauth/token`。PKCE S256、一次性 state、精确回环 URI、固定版 scope。 | `/api/accounts/authorize` 与 `/api/accounts/oauth/token`。同时核验 OIDC nonce、issued client ID、`resource=https://api.openai.com/v1` 和实际授予的推理权限。 |
 | 身份 | 验证 ID token 的签名和声明，并核对 access token 的上游用户与 workspace。请求使用已核验的 `ChatGPT-Account-ID`。 | 验证 issued client 对应的 ID token。以注册和 verified `sub` 识别授权。未回显的上游 workspace ID 保持未知。 |
 | 刷新和撤销 | 向固定版 `/oauth/token`、`/oauth/revoke` 发送 JSON，按原注册处理令牌轮换。 | 向公开流程的 token、revocation 端点发送 form。刷新使用 issued client ID、原 resource，并遵守 `earliest_refresh_at`。 |
-| 模型目录 | 通常为 `GET https://chatgpt.com/backend-api/codex/models?client_version=0.172.0`，由服务端可信 workspace 路由决定实际目的地。 | `GET https://api.openai.com/v1/models`，使用该注册的 access token。 |
+| 模型目录 | 通常为 `GET https://chatgpt.com/backend-api/codex/models?client_version=<固定版本>`，由服务端可信 workspace 路由决定实际目的地。 | `GET https://api.openai.com/v1/models`，使用该注册的 access token。 |
 | Responses | 通常为 `https://chatgpt.com/backend-api/codex/responses`（WS 使用 `wss`），带账号头及固定版 WS beta 头。 | `https://api.openai.com/v1/responses`（WS 使用 `wss`），使用该注册的 access token。HTTP 使用 `store:false`、`stream:true` 和完整输入历史。 |
 
 两渠道的 OAuth、身份、令牌、头和目录各自解释。邮箱只用于显示。ChatGPT 缺少 `chatgpt.tokens.use.direct` 时，可识别登录身份，推理标为未授权。Codex 专属 workspace 分别确认模型目录和 Responses 路由，返回未经可信发现的目标或缺失专属路由时停止对应环节。[固定版 Codex 源码](https://github.com/openai/codex/tree/3d86e43b075adeba2193ec5c22ac92f55afd82e6) · [ChatGPT 注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [ChatGPT 模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
-启动器从当前授权的目录生成 Codex `0.172.0` 的模型快照。可见 slug 和客户端可编码能力共同决定可用模型。ChatGPT 的预览针对 function/custom 工具使用 namespace 或 `additional_tools`。若一个模型和客户端组合会产生不受支持的工具请求，返回模型或字段错误。每次提交继续按当前授权和能力检查。[ChatGPT 预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+启动器从当前授权的目录生成[固定版 Codex](../apps/api/internal/codexupstream/client.go) 的模型快照。可见 slug 和客户端可编码能力共同决定可用模型。ChatGPT 的预览针对 function/custom 工具使用 namespace 或 `additional_tools`。若一个模型和客户端组合会产生不受支持的工具请求，返回模型或字段错误。每次提交继续按当前授权和能力检查。[ChatGPT 预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
 ## 启动配置
 
