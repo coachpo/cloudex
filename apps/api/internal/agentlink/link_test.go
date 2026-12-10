@@ -316,6 +316,7 @@ func awaitHeartbeat(t *testing.T, beats <-chan string, host string) {
 
 func TestRuntimeStreamsUseTheAssignedHost(t *testing.T) {
 	hub, server, beats := testHub(t, nil)
+	const existingImage = "workspace:pinned"
 	target := netip.MustParseAddr("172.20.0.6")
 	remote := &fakeRuntime{
 		container: runtime.Container{ID: "remote-container", NetworkIPs: map[string]netip.Addr{"private": target}},
@@ -331,7 +332,9 @@ func TestRuntimeStreamsUseTheAssignedHost(t *testing.T) {
 	}
 	startTestAgent(t, server, "local", Agent{Engine: &fakeRuntime{container: runtime.Container{ID: "local-container"}}})
 	awaitHeartbeat(t, beats, "local")
-	startTestAgent(t, server, "remote", Agent{Engine: remote, ValidateContainer: func(_ context.Context, id string) error {
+	startTestAgent(t, server, "remote", Agent{Engine: remote, HasImage: func(_ context.Context, ref string) (bool, error) {
+		return ref == existingImage, nil
+	}, ValidateContainer: func(_ context.Context, id string) error {
 		if id != remote.container.ID {
 			return runtime.ErrOwnership
 		}
@@ -341,6 +344,11 @@ func TestRuntimeStreamsUseTheAssignedHost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	engine := hub.Engine("remote")
+	for ref, want := range map[string]bool{existingImage: true, "workspace:missing": false} {
+		if ready, err := engine.HasImage(ctx, ref); err != nil || ready != want {
+			t.Fatalf("assigned Host image %q ready = %v, %v; want %v", ref, ready, err, want)
+		}
+	}
 	c, err := engine.Inspect(ctx, runtime.Spec{WorkspaceID: "one", Generation: 1})
 	if err != nil || c.ID != "remote-container" || c.NetworkIPs["private"] != target {
 		t.Fatalf("inspect returned %#v, %v", c, err)

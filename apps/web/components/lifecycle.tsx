@@ -8,7 +8,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Notice } from "./shared";
 import { change, idempotencyKey, mutationOutcomeUnknown, repositoryCredentialKey, workspaceState, wsPath,
-  type Accepted, type Workspace } from "@/lib/api";
+  type Accepted, type Operation, type Workspace } from "@/lib/api";
 import { grantBindingQuery, grantsQuery } from "@/lib/grants";
 
 type Kind = "start" | "stop" | "rebuild" | "reset" | "delete";
@@ -17,6 +17,12 @@ type LifecycleRequest = Readonly<{
   key: string;
   body: Readonly<{confirm: string; purge: boolean}>;
 }>;
+export type LifecycleFeedback = {
+  operations?: readonly Operation[];
+  latestRequestKey?: string;
+  onSubmit: (key: string) => void;
+  onQueued: (result: Accepted, kind: Kind) => void;
+};
 const labels = { start: "start", stop: "stop", rebuild: "rebuild", reset: "resetProject", delete: "deleteWorkspace" } as const;
 const effects = {
   stop: "stopEffects",
@@ -25,9 +31,8 @@ const effects = {
   delete: "deleteEffects",
 } as const;
 
-export function Lifecycle({workspace, busy, onQueued, destructive = false, startBlocked = false}: {
-  workspace: Workspace; busy: boolean; onQueued: (result: Accepted, kind: Kind) => void; destructive?:boolean; startBlocked?:boolean;
-}) {
+export function Lifecycle({workspace, busy, operations, latestRequestKey, onSubmit, onQueued, destructive = false, startBlocked = false}:
+  LifecycleFeedback & {workspace: Workspace; busy: boolean; destructive?: boolean; startBlocked?: boolean}) {
   const { t } = useT();
   const client = useQueryClient();
   const savingCredential = useIsMutating({ mutationKey: repositoryCredentialKey(workspace.id) }) > 0;
@@ -48,12 +53,23 @@ export function Lifecycle({workspace, busy, onQueued, destructive = false, start
     },
   });
   const state = workspaceState(workspace);
-  const uncertainRequest = mutationOutcomeUnknown(mutation.error) ? mutation.variables : undefined;
+  const request = mutation.variables;
+  const receipt = mutation.data;
+  const failure = request && request.key === latestRequestKey && (request.kind === "rebuild" || request.kind === "reset") &&
+    receipt?.workspace_id === workspace.id
+    ? operations?.find(op => op.id === receipt.operation_id && op.workspace_id === workspace.id &&
+      op.type === request.kind && op.status === "failed")
+    : undefined;
+  const uncertainRequest = mutationOutcomeUnknown(mutation.error) ? request : undefined;
   const disabled = busy || mutation.isPending || !!uncertainRequest;
   const awaitingCredential = (kind: Kind) => (savingGrant || savingCredential) && (kind === "rebuild" || kind === "reset");
+  function submit(request: LifecycleRequest) {
+    onSubmit(request.key);
+    mutation.mutate(request);
+  }
   function queue(kind: Kind) {
     if (disabled || awaitingCredential(kind)) return;
-    mutation.mutate({
+    submit({
       kind,
       key: idempotencyKey(),
       body: {confirm: workspace.id, purge: kind === "delete" && purge},
@@ -81,6 +97,7 @@ export function Lifecycle({workspace, busy, onQueued, destructive = false, start
       </>}
     </div>
     {mutation.error && <Notice error={mutation.error}
-      retry={uncertainRequest && !awaitingCredential(uncertainRequest.kind) ? ()=>mutation.mutate(uncertainRequest) : undefined}/>}
+      retry={uncertainRequest && !awaitingCredential(uncertainRequest.kind) ? ()=>submit(uncertainRequest) : undefined}/>}
+    {failure && request && <Notice heading={t("lifecycleFailed", { action: t(labels[request.kind]) })} error={new Error(failure.error)}/>}
   </div>;
 }

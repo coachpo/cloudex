@@ -8,6 +8,7 @@ import { CircleAlert, Clock, Container, Info, KeyRound, Layers, Plus, RadioTower
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Empty, Facts, Loading, MetaItem, Meter, Notice, PageHeader, Status } from "./shared";
 import { HostEnrollmentPanel } from "./host-enrollment";
+import { RetainedVolumes, retainedVolumesKey } from "./retained-volumes";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
@@ -30,6 +31,7 @@ export function HostDetail({ id }: { id: string }) {
     for (const key of ["host", "host-capacity", "host-containers", "host-images"]) {
       client.removeQueries({ queryKey: [key, id], exact: true });
     }
+    client.removeQueries({ queryKey: retainedVolumesKey(id), exact: true });
     void client.invalidateQueries({ queryKey, exact: true });
   }, [client, id]);
   const removal = useMutation({
@@ -158,6 +160,7 @@ export function HostDetail({ id }: { id: string }) {
     {info ? <div className="two-up">
       <div className="stack-lg">
         <Capacity key={info.id} info={info}/>
+        <RetainedVolumes key={"retained-" + info.id} hostID={info.id}/>
         <HostContainers host={info}/>
         <HostImages host={info}/>
       </div>

@@ -114,6 +114,7 @@ type Terminal interface {
 }
 
 type Engine interface {
+	HasImage(context.Context, string) (bool, error)
 	Ensure(context.Context, Spec) (Container, error)
 	Inspect(context.Context, Spec) (Container, error)
 	Start(context.Context, string) error

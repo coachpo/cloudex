@@ -275,12 +275,20 @@ import runpy
 from unittest.mock import patch
 
 configure = runpy.run_path("/usr/local/bin/codex")["configure"]
-configure.__globals__["load_catalog"] = lambda *_: (b'{"models":[{"slug":"fixture"}]}', "fixture")
+responses = {
+    "/models": b'{"models":[{"slug":"fixture"}]}',
+    "/codex-settings": b'{"config_toml":"model_context_window = 65536","agents_md":"# Fixture instructions"}',
+}
+configure.__globals__["gateway_get"] = lambda _base, _token, path, _label, _limit: responses[path]
 with patch("os.execve") as execute:
     configure([])
 if execute.call_count != 1:
     raise RuntimeError("expected the launcher to start Codex exactly once")
 home = Path(execute.call_args.args[2]["CODEX_HOME"])
+if (home / "config.toml").read_text() != "model_context_window = 65536":
+    raise RuntimeError("expected the launcher to apply startup config")
+if (home / "AGENTS.md").read_text() != "# Fixture instructions":
+    raise RuntimeError("expected the launcher to apply startup instructions")
 print(home.relative_to(Path.home().resolve()))
 `
 		var stdout, stderr bytes.Buffer

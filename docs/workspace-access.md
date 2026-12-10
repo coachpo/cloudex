@@ -10,4 +10,6 @@
 
 终端要求有效的控制台会话、运行中的容器及可接纳交互连接的 Workspace。有排队或运行中的生命周期操作时拒绝新连接。[准入条件](../apps/api/internal/store/workspaces.go)
 
+同一容器代次的终端在生命周期操作尚未派发时继续收发数据，取消排队操作后仍使用原 Shell。SSH 直连 Host 的 Docker 盘点暂时失败时，只要 SSH 连接仍在，已有终端也可继续使用。Host 就绪且 Workspace 没有待执行操作时，可以打开或重连终端。加载终端期间条件变化时，浏览器等待条件恢复后再连接。
+
 双向二进制消息传输 PTY 字节，调整终端尺寸和关闭 Shell 使用 JSON 文本消息。客户端须将较长输入分段发送，单条超限会关闭连接并结束 Shell。连接断开也会结束 Shell，控制面被强制停止时由终端租约收尾。重连会打开新 Shell。消息格式、单条上限和关闭行为见[服务端协议](../apps/api/internal/httpapi/terminal.go)、[超限测试](../apps/api/internal/httpapi/terminal_test.go)与[客户端分段示例](../apps/web/components/terminal.tsx)。

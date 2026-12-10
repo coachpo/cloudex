@@ -10,7 +10,7 @@
 |---|---|
 | 初始化、登录、会话和修改账号 | [账号和 Cookie](../apps/api/internal/httpapi/auth.go) |
 | 默认镜像、接入地址和 Codex 启动配置 | [控制面设置](../apps/api/internal/httpapi/settings.go) · [Codex 启动配置](#codex-启动配置) |
-| Host 登记、删除、凭据更新、调度状态、盘点、容量和并发 | [Host 接口](../apps/api/internal/httpapi/hosts.go)、[删除 Host](#删除-host)、[SSH 直连接口](../apps/api/internal/httpapi/ssh_hosts.go)与[Host 状态](../apps/api/internal/store/hosts.go) |
+| Host 登记、删除、凭据更新、调度状态、盘点、容量和并发 | [Host 接口](../apps/api/internal/httpapi/hosts.go)、[删除 Host](#删除-host)、[保留卷](#保留卷)、[SSH 直连接口](../apps/api/internal/httpapi/ssh_hosts.go)与[Host 状态](../apps/api/internal/store/hosts.go) |
 | Codex 授权、Workspace 绑定和实例凭据 | [管理 API 源码](../apps/api/internal/httpapi/grants.go) · [授权和绑定](#codex-授权和绑定) · [推理请求](#workspace-推理网关) |
 | Workspace 创建、放置、操作回执、历史、日志、指标与 Git | [Workspace 接口](../apps/api/internal/httpapi/workspaces.go)与[生命周期契约](workspace-lifecycle.md) |
 | 管理员公钥与 Workspace 连接信息 | [公钥接口](../apps/api/internal/httpapi/ssh.go)与[SSH 接入契约](workspace-access.md#ssh-接入信息) |
@@ -19,7 +19,7 @@
 
 SSH 公钥设置接受 `public_keys` 数组，替换全局列表。空数组撤销全部公钥。Workspace 的 Access 接口提供连接信息及是否配置公钥，其中 `alias` 是 SSH 配置的 [Host 名](workspace-access.md#ssh-接入信息)。在线 Host 下发失败时，返回 `SSH_KEY_SYNC_FAILED`，已保存的公钥列表仍用于 Gateway 鉴权。
 
-SSH 主机名和 Agent 公开地址一起提交，空字符串清除对应设置。SSH 配置在主机名为空时使用绑定地址，新签发的注册材料使用当前 Agent 公开地址。默认工作镜像的修改立即适用于模板和新建的 Workspace。Host 可以报告多个镜像的放置就绪状态，实际 Docker 镜像清单另行查询。[默认工作镜像](operations.md#默认工作镜像)
+SSH 主机名和 Agent 公开地址一起提交，空字符串清除对应设置。SSH 配置在主机名为空时使用绑定地址，新签发的注册材料使用当前 Agent 公开地址。默认工作镜像的修改立即适用于模板和新建的 Workspace。Host 的镜像就绪记录覆盖当前默认镜像和归属该 Host 的未删除 Workspace 所用镜像。完整 Docker 镜像清单另行查询。[默认工作镜像](operations.md#默认工作镜像)
 
 Cordon 或禁用的 Host 也可调整磁盘预留容量和操作并发上限。[磁盘预留](operations.md#主机磁盘预留容量) · [操作并发](operations.md#主机操作并发上限)
 
@@ -27,7 +27,7 @@ Cordon 或禁用的 Host 也可调整磁盘预留容量和操作并发上限。[
 
 `GET /api/v1/settings` 在设置响应中返回 `codex_config_toml` 和 `codex_agents_md`，两者都是字符串。`PUT /api/v1/settings/codex` 接受 `{"config_toml":"…","agents_md":"…"}`，两项必填，整体替换并在成功响应中回显该对象。空字符串清除对应文件的配置。
 
-每项最多 32 KiB，且不得含 NUL。`config_toml` 须符合启动器支持的 TOML 1.0，日期年份从 `0001` 起。顶层保留键为 `model_provider`、`model_providers`、`model_catalog_json`、`cli_auth_credentials_store`、`openai_base_url` 和 `chatgpt_base_url`。字段校验失败返回 `400 INVALID_CODEX_SETTINGS`，消息指出出错文件、字段或保留键。[网关下发](#workspace-推理网关)
+每项最多 32 KiB，且不得含 NUL。`config_toml` 须符合启动器支持的 TOML 1.0 和固定版本 Codex 发布的配置 schema。日期年份从 `0001` 起。顶层保留键为 `model_provider`、`model_providers`、`model_catalog_json`、`cli_auth_credentials_store`、`openai_base_url` 和 `chatgpt_base_url`。校验失败返回 `400 INVALID_CODEX_SETTINGS`，消息指出出错文件、字段或保留键，已保存的两份文件不变。[网关下发](#workspace-推理网关)
 
 ## 删除 Host
 
@@ -46,6 +46,16 @@ Cordon 或禁用的 Host 也可调整磁盘预留容量和操作并发上限。[
 原操作 ID 查询返回 `404`，原 Workspace 的操作列表返回空数组，原幂等键无法取回已删除的操作。名称可用于新的 Agent 或 SSH 登记，新登记获得新的 Host ID。登记名称必须唯一，比较时忽略 ASCII 字母的大小写。
 
 依赖冲突或删除事务失败时，原登记、管理连接及关联记录均保留。响应丢失时，可通过 `GET /api/v1/hosts/{host}` 核对登记是否仍存在。
+
+## 保留卷
+
+`GET /api/v1/hosts/{host}/retained-volumes` 返回该 Host 上删除时选择保留卷、且尚未确认清理的 Workspace。每行含 `workspace_id`、`workspace_name`、`deleted_at`、`reserved_disk_bytes` 和 `cleanup_can_cancel`。已有清理操作时还含最新的 `cleanup_operation_id`、`cleanup_status` 及可能的 `cleanup_error`。`cleanup_can_cancel: true` 表示该操作在读取时尚未派发并且仍在排队。列表含零磁盘预留的 Workspace，反映控制面的保留记录。归属 Host 在清理时核实卷是否存在。
+
+`POST /api/v1/hosts/{host}/retained-volumes/{workspace}/purge` 接受 `{"confirm":"<Workspace ID>"}`，支持 `Idempotency-Key`。返回 `202` 和操作回执，通过 `Location` 查询 `purge-retained-volumes` 操作状态。操作在归属 Host 可派发时运行，清除项目卷及 SSH 主机密钥卷。两个卷均已清除或不存在后，控制面释放剩余磁盘预留并从列表移除记录。操作失败时可根据操作详情排查并再次提交。
+
+`POST /api/v1/operations/{operation}/cancel` 取消尚未派发的清理，返回 `200` 和 `cancelled` 操作，保留卷和磁盘预留。清理开始派发后，即使重新排队，取消请求也返回 `409 WORKSPACE_BUSY`。取消回执丢失时，可重读清单或查询原操作核对结果。
+
+目标 Host 未登记、Workspace 归属其他 Host，或已无保留记录时返回 `404 NOT_FOUND`。已有清理操作排队或执行时返回 `409 WORKSPACE_BUSY`。使用同一幂等键重试仍可取回原回执，包括清理成功后。
 
 ## SSH 直连 Host
 
@@ -82,6 +92,9 @@ Cordon 或禁用的 Host 也可调整磁盘预留容量和操作并发上限。[
 | `PUT /workspaces/{id}/grant-binding` | 以 `{"grant_id":"…"}` 绑定授权。提交前核对目标的目录与推理权限，要求 `If-Match: "<binding_revision>"`。 |
 | `DELETE /workspaces/{id}/grant-binding` | 要求同样的 `If-Match`，解绑后保留版本。 |
 | `POST /workspaces/{id}/gateway-credential/rotate` | 撤销旧实例凭据并准备新凭据，保持授权与绑定版本。 |
+| `POST /workspaces/{id}/gateway-check` | 以当前容器凭据从 Workspace 请求网关启动配置。无请求体。返回 `200` 与诊断状态 `status`。 |
+
+网关检查成功返回 `reachable`。其他状态为 `not_ready`（当前容器凭据待准备或检查期间失效）、`host_unavailable`、`runtime_unavailable`、`dns_failed`、`connection_failed`、`tls_failed`、`route_failed`、`auth_failed` 和 `gateway_error`。该检查不访问上游或发起推理。响应仅含诊断状态。[网关检查契约](codex-gateway.md#接入检查)
 
 创建 Workspace 时可在 `POST /workspaces` 中提供 `grant_id`，由放置请求一起保存初始绑定。省略时可在 Workspace 创建后绑定。[创建接口](../apps/api/internal/httpapi/workspaces.go)
 

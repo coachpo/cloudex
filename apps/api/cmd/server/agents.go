@@ -176,7 +176,7 @@ func (s *agentConfigSync) reconcile(ctx context.Context, host string, inventory 
 			slog.Warn("read Host Agent operation limit", "host", host, "error", err)
 			return
 		}
-		images, err := s.db.DesiredWorkspaceImages(ctx)
+		images, err := s.db.DesiredWorkspaceImages(ctx, host)
 		if err != nil {
 			slog.Warn("read Host Agent workspace images", "host", host, "error", err)
 			return

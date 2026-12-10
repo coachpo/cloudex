@@ -38,6 +38,7 @@ func TestGrantManagementRequiresAdminAndBindingRevision(t *testing.T) {
 	defer service.Close()
 	a := newTestServer(t, &Server{Control: &control.Control{Store: db, Key: key}, Origin: testOrigin, GrantGateway: service})
 	a.call("GET", "/grants", nil, http.StatusUnauthorized, nil)
+	a.call("POST", "/workspaces/missing/gateway-check", nil, http.StatusUnauthorized, nil)
 	a.call("POST", "/auth/setup", credentials{Username: "admin", Password: syntheticPassword}, http.StatusOK, nil)
 
 	grant := store.Grant{ID: store.ID(), Channel: "chatgpt", ClientID: "issued-test", Issuer: "https://issuer.example.test",
@@ -49,6 +50,11 @@ func TestGrantManagementRequiresAdminAndBindingRevision(t *testing.T) {
 	workspace := store.Workspace{ID: store.ID(), Name: "bound-test", Image: "test", Branch: "main", Desired: "stopped", CPU: 1000, Memory: 1024}
 	if _, err := db.CreateWithGrant(ctx, workspace, "", "", nil, grant.ID, 1); err != nil {
 		t.Fatal(err)
+	}
+	var check struct{ Status string }
+	a.call("POST", "/workspaces/"+workspace.ID+"/gateway-check", nil, http.StatusOK, &check)
+	if check.Status != "not_ready" {
+		t.Fatalf("gateway check for a stopped workspace returned %q", check.Status)
 	}
 	var listed struct{ Grants []grantView }
 	a.call("GET", "/grants", nil, http.StatusOK, &listed)

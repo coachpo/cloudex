@@ -68,7 +68,7 @@ async page => {
       holdStaleSSHRead = false;
       return staleSSHRead.then(() => data(host));
     }
-    return data(section === "containers" || section === "images" ? [] : host);
+    return data(["containers", "images", "retained-volumes"].includes(section) ? [] : host);
   });
 
   const deleteHost = page.getByRole("button", { name: "Delete host", exact: true });

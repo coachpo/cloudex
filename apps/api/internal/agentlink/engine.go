@@ -76,6 +76,10 @@ func (e *engine) Inspect(ctx context.Context, spec runtime.Spec) (runtime.Contai
 	return c.decode(), err
 }
 
+func (e *engine) HasImage(ctx context.Context, image string) (bool, error) {
+	return callValue[bool](ctx, e, request{Method: "has-image", Image: image})
+}
+
 func (e *engine) Ensure(ctx context.Context, spec runtime.Spec) (runtime.Container, error) {
 	c, err := callValue[wireContainer](ctx, e, request{Method: "ensure", Spec: &spec})
 	return c.decode(), err

@@ -82,6 +82,7 @@ func TestCodexSettingsSaveValidateAndClear(t *testing.T) {
 	const config = `# Workspace defaults (literal \e)
 model = "gpt-6.2-sol"
 model_context_window = 120000
+approval_policy = "on-request"
 [mcp_servers.fixture]
 command = "fixture"
 args = ['\e', "\\e", "\u001b", "0000-01-01"]
@@ -92,6 +93,7 @@ trust_level = "trusted"
 `
 	saved := store.CodexSettings{ConfigTOML: config, AgentsMD: "# Instructions\r\n\r\nKeep trailing space. \n"}
 	save(saved)
+	const privateValue = "private-fixture-value"
 	assertInvalid := func(t *testing.T, body any, location string) {
 		t.Helper()
 		res := a.raw(http.MethodPut, path, testOrigin, "", body)
@@ -105,6 +107,9 @@ trust_level = "trusted"
 		if res.StatusCode != http.StatusBadRequest || result.Error.Code != "INVALID_CODEX_SETTINGS" ||
 			!strings.Contains(result.Error.Message, location) {
 			t.Fatalf("status=%d error=%+v, want 400 INVALID_CODEX_SETTINGS identifying %q", res.StatusCode, result.Error, location)
+		}
+		if strings.Contains(result.Error.Message, privateValue) {
+			t.Fatal("validation error echoed a submitted value")
 		}
 	}
 	for _, tc := range []struct {
@@ -133,6 +138,14 @@ trust_level = "trusted"
 		{"auth store", "cli_auth_credentials_store", store.CodexSettings{ConfigTOML: `cli_auth_credentials_store = "file"`}},
 		{"OpenAI base URL", "openai_base_url", store.CodexSettings{ConfigTOML: `"openai_base_url" = ""`}},
 		{"ChatGPT base URL", "chatgpt_base_url", store.CodexSettings{ConfigTOML: `chatgpt_base_url = ""`}},
+		{"approval type", "approval_policy", store.CodexSettings{ConfigTOML: `approval_policy = true`}},
+		{"approval enum", "approval_policy", store.CodexSettings{ConfigTOML: `approval_policy = "` + privateValue + `"`}},
+		{"unknown key", "future_option", store.CodexSettings{ConfigTOML: `future_option = "` + privateValue + `"`}},
+		{"integer written as float", "model_context_window", store.CodexSettings{ConfigTOML: `model_context_window = 120000.0`}},
+		{"integer out of range", "mcp_oauth_callback_port", store.CodexSettings{ConfigTOML: `mcp_oauth_callback_port = 65536`}},
+		{"nonfinite bounded number", "features.rollout_budget", store.CodexSettings{ConfigTOML: "[features.rollout_budget]\nprefill_token_weight = nan"}},
+		{"nested type", "mcp_servers.fixture.args.0", store.CodexSettings{ConfigTOML: "[mcp_servers.fixture]\ncommand = \"fixture\"\nargs = [1]"}},
+		{"conflicting environment policy", "shell_environment_policy", store.CodexSettings{ConfigTOML: "[shell_environment_policy]\nexclude = [\"SECRET_*\"]\nfilters = {PATH = \"include\"}"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assertInvalid(t, tc.body, tc.location) })
 	}

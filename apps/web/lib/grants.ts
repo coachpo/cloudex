@@ -30,6 +30,9 @@ export const grantPath = (id: string) => "/grants/" + encodeURIComponent(id);
 export const grantAuthorizationPath = "/grant-authorizations";
 export const grantAttemptPath = (id: string) => grantAuthorizationPath + "/" + encodeURIComponent(id);
 export const gatewayCredentialPath = (id: string) => wsPath(id) + "/gateway-credential/rotate";
+export const gatewayCheckPath = (id: string) => wsPath(id) + "/gateway-check";
+export type GatewayCheckStatus = "reachable" | "not_ready" | "host_unavailable" | "runtime_unavailable" |
+  "dns_failed" | "tls_failed" | "route_failed" | "auth_failed" | "connection_failed" | "gateway_error";
 export const grantBindingsKey = ["grant-binding"] as const;
 export const grantsQuery = {
   queryKey: ["grants"] as const,

@@ -6,16 +6,16 @@ import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { CircleAlert, GitBranch, GitCompare, Info, KeyRound, Layers, LayoutDashboard, Pause, RefreshCw, ScrollText, Server, Settings2, SquareTerminal, Trash2, TriangleAlert } from "lucide-react";
-import { Lifecycle } from "./lifecycle";
+import { Lifecycle, type LifecycleFeedback } from "./lifecycle";
 import { Operations, operationName } from "./operations";
-import { WorkspaceTerminal } from "./terminal";
+import { TerminalUnavailable, WorkspaceTerminal } from "./terminal";
 import { RemoteAccess } from "./remote-access";
 import { WorkspaceRepositoryCredential } from "./workspace-repository-credential";
 import { WorkspaceGrantSettings } from "./workspace-grant-settings";
 import { Empty, Facts, Loading, MetaItem, Meter, Notice, PageHeader, Status } from "./shared";
 import { hostName, statusName } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
-import { active, api, byteSize, hostPath, hostQuery, hostReady, stamp, workspaceState, wsPath, type Accepted, type Container, type Generation,
+import { active, api, byteSize, hostPath, hostQuery, hostReady, stamp, workspaceState, wsPath, type Container, type Generation,
   type Git, type Metrics, type Operation, type Workspace, type WorkspaceAccess } from "@/lib/api";
 
 const views = [["","overview",LayoutDashboard],["access","access",KeyRound],["git","git",GitCompare],["logs","logs",ScrollText],["settings","settings",Settings2],["terminal","webTerminal",SquareTerminal]] as const;
@@ -28,6 +28,7 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
   const router = useRouter();
   const client=useQueryClient();
   const [deleting,setDeleting]=useState<string>();
+  const [latestRequest, setLatestRequest] = useState<{ key: string; view: string }>();
   const q=useQuery({queryKey:["workspace",id],queryFn:()=>api<Workspace>(wsPath(id)),refetchInterval:2000});
   const hostID=q.data?.assigned_host_id??"";
   const host=useQuery({...hostQuery(hostID),enabled:!!hostID});
@@ -46,11 +47,25 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
         q.error ? <Notice error={q.error} retry={()=>q.refetch()}/> : <Loading label={t("loadingWorkspace")}/>}</section></>;
   const w=q.data;
   const state=workspaceState(w);
-  const busy=!!o.data?.some(op=>active(op.status))||["creating","rebuilding","deleting"].includes(w.observed_state);
+  const activeOperation=o.data?.find(op=>active(op.status));
+  const busy=!!activeOperation||["creating","rebuilding","deleting"].includes(w.observed_state);
   const reachable=!!host.data&&hostReady(host.data);
   const unreachable=!!host.data&&!reachable;
-  const running=w.observed_state==="running"&&!busy&&reachable;
-  const queued=(o:Accepted,kind:string)=>{if(kind==="delete")setDeleting(o.operation_id);};
+  const containerRunning=w.observed_state==="running";
+  const running=containerRunning&&reachable&&!busy;
+  const hostDisabled=host.data?.scheduling_state==="disabled";
+  const operationDispatched=activeOperation&&(activeOperation.status==="running"||activeOperation.attempts>0);
+  const terminalCanConnect=running&&!hostDisabled&&!!o.data;
+  const terminalMayRemain=containerRunning&&!hostDisabled&&!operationDispatched&&
+    (reachable||(host.data?.connection_type==="ssh"&&host.data.status==="degraded"));
+  const terminalUnavailable=t(!reachable||hostDisabled?"terminalHostUnavailable":state==="paused"?"terminalContainerPaused":
+    busy?"terminalOperationPending":containerRunning?"loadingActivity":"waitForWorkspaceStart");
+  const lifecycle: LifecycleFeedback = {
+    operations: o.data,
+    latestRequestKey: latestRequest?.view === view ? latestRequest.key : undefined,
+    onSubmit: key => setLatestRequest({ key, view }),
+    onQueued: (o, kind) => { if (kind === "delete") setDeleting(o.operation_id); },
+  };
   return <>
     <PageHeader crumbs={crumbs} current={w.name} title={w.name} status={<Status state={state}/>}
       meta={<>
@@ -60,7 +75,7 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
       </>}
       actions={<>
         {view!=="access"&&<Button asChild><Link href={wsPath(id)+"/access"}><KeyRound data-icon="inline-start"/>{t("connectSsh")}</Link></Button>}
-        <Lifecycle workspace={w} busy={busy} onQueued={queued} startBlocked={!reachable}/>
+        <Lifecycle workspace={w} busy={busy} startBlocked={!reachable} {...lifecycle}/>
       </>}>
       <nav className="tabbar mt-3" aria-label={t("workspaceViews")}>{views.map(([value,label,Icon])=>
         <Link className="tab" key={value} href={wsPath(id)+(value?"/"+value:"")} aria-current={view===value?"page":undefined}>
@@ -80,13 +95,13 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
         {o.error ? <Notice error={o.error} retry={()=>o.refetch()}/> : o.data ? <Operations rows={o.data} canCancel/> : <Loading label={t("loadingActivity")}/>}
       </section>
     </Inspector>}
-    {view==="access" && <RemoteAccess query={access}/>}
-    {view==="terminal" && (
-      running ? <WorkspaceTerminal key={w.generation} id={id}/> : <section className="panel"><div className="section-head"><h2>{t("developmentTerminal")}</h2></div>
-        <Empty large icon={SquareTerminal}>{unreachable?t("terminalHostUnavailable"):state==="paused"?t("terminalContainerPaused"):t("waitForWorkspaceStart")}</Empty></section>)}
+    {view==="access" && <RemoteAccess query={access} id={id} generation={w.generation} running={running}/>}
+    {view==="terminal" && (terminalMayRemain
+      ? <WorkspaceTerminal key={id+":"+w.generation} id={id} canConnect={terminalCanConnect} unavailableMessage={terminalUnavailable}/>
+      : <TerminalUnavailable message={terminalUnavailable}/>)}
     {view==="git" && <GitView id={id} running={running} unreachable={unreachable}/>}
     {view==="logs" && <LogsView id={id} generation={w.generation} reachable={reachable}/>}
-    {view==="settings" && <WorkspaceSettings workspace={w} busy={busy} onQueued={queued}/>}
+    {view==="settings" && <WorkspaceSettings workspace={w} busy={busy} lifecycle={lifecycle}/>}
   </>;
 }
 
@@ -173,14 +188,14 @@ function LogsView({id,generation,reachable}:{id:string;generation:number;reachab
       q.data?.text?<pre className="log" tabIndex={0} role="region" aria-label={t("containerLogs")}>{q.data.text}{q.data.truncated?"\n"+t("outputTruncated"):""}</pre>:<Empty icon={ScrollText}>{t("noContainerOutput")}</Empty>}
   </section>;
 }
-function WorkspaceSettings({workspace:w,busy,onQueued}:{workspace:Workspace;busy:boolean;onQueued:(o:Accepted,k:string)=>void}) {
+function WorkspaceSettings({workspace:w,busy,lifecycle}:{workspace:Workspace;busy:boolean;lifecycle:LifecycleFeedback}) {
   const { t } = useT();
   return <div className="view-grid">
       <WorkspaceGrantSettings key={w.id} id={w.id} busy={busy}/>
       {w.repo_url && <WorkspaceRepositoryCredential key={"credential-" + w.id} id={w.id} busy={busy}/>}
       <section className="panel danger-zone"><div className="section-head"><h2>{t("dataAndRemoval")}</h2></div>
         <p className="muted mb-4">{t("resetPurgeHint")}</p>
-        <Lifecycle workspace={w} busy={busy} onQueued={onQueued} destructive/>
+        <Lifecycle workspace={w} busy={busy} destructive {...lifecycle}/>
       </section>
   </div>;
 }

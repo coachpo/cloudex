@@ -17,7 +17,7 @@
 
 推送 `v*` Git 标签发布预构建镜像。`ghcr.io/coachpo` 下的各镜像使用相同的 Cloudex 发布标签，镜像名称、平台和标签规则见[镜像发布工作流](../.github/workflows/docker-images.yml)。
 
-升级 Codex 时同步修改 `docker/Dockerfile.workspace` 的 `CODEX_VERSION` 和 `CodexClientVersion`，只改一处会使发布失败。[候选镜像验收](codex-gateway-e2e.md#镜像与分机验证) · [Codex 构建版本](../docker/Dockerfile.workspace) · [控制面客户端版本](../apps/api/internal/codexupstream/client.go)
+升级 Codex 时同步修改 `docker/Dockerfile.workspace` 的 `CODEX_VERSION` 和 `CodexClientVersion`，并用上游对应版本的 `codex-rs/core/config.schema.json` 替换 `apps/api/internal/codexconfig/schema/<版本>.json`。发布检查验证版本一致性及配置保存回归。[候选镜像验收](codex-gateway-e2e.md#镜像与分机验证) · [启动配置验收](codex-gateway-e2e.md#codex-启动配置)
 
 ### 默认工作镜像
 
@@ -56,7 +56,7 @@ ssh -N -L 127.0.0.1:1455:127.0.0.1:1455 user@control-plane-host
 ### 添加授权和绑定 Workspace
 
 1. 在 **设置 → Codex 授权** 选择 **Sign in with Codex** 或 **Sign in with ChatGPT**。浏览器回调不可达时，Codex 可选 **Device Code**，前提是个人账号或所在的 ChatGPT workspace 已启用设备码登录。在 Cloudex 发起后打开 OpenAI 验证链接并输入一次性用户码。控制面通过 HTTPS 轮询与换码，管理员电脑无需回环监听或 SSH 隧道。完成任一方式后，回到发起授权的控制台会话，核对并确认账号及适用的 workspace 或应用注册。ChatGPT 若未授予套餐推理权限，按授权行提示对同一注册重新授权。[Codex 设备码启用条件](https://learn.chatgpt.com/docs/auth#preferred-device-code-authentication-beta) · [上游公开支持边界](codex-gateway.md#上游公开支持边界)
-2. 在 **Workspace → 设置** 选择一份授权。打开 Codex 前等待实例凭据就绪。换绑或轮换后按[恢复授权与凭据](#恢复授权与凭据)重新打开客户端。换绑后已发给旧上游的请求可能仍在执行。
+2. 在 **Workspace → Access → Codex 网关** 打开授权设置并选择一份授权。回到 Access 等待容器凭据安装。首次接入远程 Host 时，选择 **从容器检查网关**，确认网关可达并通过鉴权。换绑或轮换后按[恢复授权与凭据](#恢复授权与凭据)重新打开客户端。换绑后已发给旧上游的请求可能仍在执行。
 3. 从工作容器的 Shell 执行 `codex --version` 核对实际运行的版本。交互 `codex`、`codex exec` 和 `codex app-server` 使用工作镜像的启动入口读取当前绑定的模型配置。使用 `-m` 时选择当前目录中的模型 slug。固定版本和镜像构建入口见[工作镜像](../docker/Dockerfile.workspace)。
 
 ```sh
@@ -70,6 +70,8 @@ codex exec --skip-git-repo-check --json 'Return CLOUDEX_OK.'
 ### 配置 Codex 启动文件
 
 在 **设置 → Codex 配置** 编辑 `config.toml` 和 `AGENTS.md` 并保存。所有绑定授权的 Workspace 共用这两份文件。保存后，新启动的 Codex 会话使用最新配置，Codex Desktop 重新连接远端 App Server 后生效。后续保存无需重建 Workspace。
+
+保存时按固定版 Codex 的配置 schema 检查字段和值。控制台报出字段时，按对应版本的配置说明修改后重试。依赖工作区文件或外部服务的设置由客户端启动时检查。
 
 Codex 或 Codex Desktop 写入 `CODEX_HOME/config.toml` 的内容会在下一次启动时被控制台保存的内容覆盖。需要信任项目时，把信任配置保存到控制台的 `config.toml`。
 
@@ -140,7 +142,7 @@ Agent 会在证书到期前自动续期。新证书用于重连，已有连接�
 
 ## 移除远程 Host
 
-先删除归属该 Host 的 Workspace，等待未完成操作结束或取消可取消的操作。随后在远程 Host 的详情页选择 **删除主机**，核对名称和影响后确认。内置 `local` 受保护。删除会一并清理该登记的 Workspace 操作历史，远端机器、Agent 部署及 Docker 容器、卷、镜像和网络继续保留。[删除范围](api.md#删除-host)
+先删除归属该 Host 的 Workspace。若要在控制台清理已保留的卷，在移除 Host 前完成。等待未完成操作结束或取消可取消的操作，随后在远程 Host 的详情页选择 **删除主机**，核对名称和影响后确认。内置 `local` 受保护。删除会一并清理该登记的 Workspace 操作历史，远端机器、Agent 部署及 Docker 容器、卷、镜像和网络继续保留。[删除范围](api.md#删除-host)
 
 若页面显示删除结果待确认，选择 **重新检查**。页面确认主机仍在登记后即可重试。移除成功后，可按[加入远程 Host](#加入远程-host)用原名称登记，新登记会获得新的 Host ID。
 
@@ -174,6 +176,8 @@ Workspace 冷启动报 `workspace SSH daemon did not start` 时，先查容器�
 
 表中的 home 位于容器可写层。
 
-停止、重建和 Host 失联时预留继续有效。删除并保留卷时只释放 CPU 和内存。要释放磁盘预留，应在删除 Workspace 时选择清除卷。直接在 Docker 清卷不会更新预留，保留的卷也不会自动挂到新 Workspace。
+停止、重建和 Host 失联时预留继续有效。删除并保留卷时只释放 CPU 和内存。要释放磁盘预留，可在删除 Workspace 时选择清除卷，或稍后打开归属 Host 的 **保留卷** 确认清理。若此前已直接在 Docker 清卷，仍可在此确认清理并更新预留。保留的卷也不会自动挂到新 Workspace。
+
+清理尚未派发时，可在同一行选择 **取消清理**。取消后卷和预留继续保留。若清理已派发，等操作结束后再移除 Host。
 
 需要保留数据时，分别保管控制面数据库、原 `CLOUDEX_MASTER_KEY`、使用 Agent 的 Host 的 Agent 状态卷，以及各 Host 的 Workspace 持久卷。控制台不管理备份。数据库及备份含明文仓库令牌、加密的托管授权和 ChatGPT 注册使用的安装标识。恢复 SSH Gateway、Agent CA 或解密 SSH 直连凭据和上游令牌都需要原主密钥。实例网关凭据仅随当前容器的运行时内存文件存续。项目数据、登录文件和私钥须远离仓库和日志。[控制面卷](../compose.yaml) · [远程 Agent 卷](../compose.agent.yaml) · [删除后的操作历史](workspace-lifecycle.md#删除与历史)

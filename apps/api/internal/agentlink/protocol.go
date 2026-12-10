@@ -47,6 +47,7 @@ type frame struct {
 type request struct {
 	Method                string                            `json:"method"`
 	ID                    string                            `json:"id,omitempty"`
+	Image                 string                            `json:"image,omitempty"`
 	Spec                  *runtime.Spec                     `json:"spec,omitempty"`
 	Address               netip.AddrPort                    `json:"address,omitempty"`
 	ProjectVolumeRevision int                               `json:"project_volume_revision,omitempty"`

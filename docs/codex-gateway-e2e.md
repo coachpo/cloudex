@@ -45,7 +45,7 @@ go test -count=1 -v ./internal/codexgateway -run '^TestGatewayRebindRestoresComp
 
 ## 镜像与分机验证
 
-使用独立、可丢弃的 Docker daemon。从仓库根目录构建工作镜像。把 `CLOUDEX_TEST_GATEWAY_DNS` 设为工作容器可解析且能够连接到测试进程的 DNS 名或 IPv4 地址，例如 Docker Desktop 提供的 `host.docker.internal`。测试进程使用临时端口和测试 CA，工作容器内通过正式启动器运行客户端。Docker 测试由可丢弃容器提供工具执行隔离，测试命令显式选择 Codex 的 `danger-full-access`。生产镜像的 Codex 沙箱默认值不受测试选项影响。
+使用独立、可丢弃的 Docker daemon。从仓库根目录构建工作镜像。把 `CLOUDEX_TEST_GATEWAY_DNS` 设为工作容器可解析且能够连接到测试进程的 DNS 名或 IPv4 地址，例如 Docker Desktop 提供的 `host.docker.internal`。测试进程使用临时端口和测试 CA，工作容器内通过正式启动器运行客户端。Docker 协议矩阵使用 `danger-full-access`，由可丢弃容器提供工具执行隔离。
 
 ```sh
 docker build -f docker/Dockerfile.workspace -t cloudex/workspace:local .
@@ -54,7 +54,20 @@ CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_GATEWAY_DNS=host.docker.internal \
   go test -count=1 -v ./cmd/server -run '^TestPinnedCodexGatewayMatrix$/docker'
 ```
 
-验证待发布的镜像时，在同一 Docker daemon 加载候选镜像，并同时设置 `CLOUDEX_TEST_WORKSPACE_IMAGE` 和 `CLOUDEX_TEST_CODEX_VERSION`，分别指向候选镜像引用和预期版本。上面的 Docker 矩阵会通过镜像内的正式启动器校验版本并验证网关协议。受控验收使用合成授权和本地假上游。[镜像发布工作流](../.github/workflows/docker-images.yml)
+验证待发布的镜像时，在同一 Docker daemon 加载候选镜像，并同时设置 `CLOUDEX_TEST_WORKSPACE_IMAGE` 和 `CLOUDEX_TEST_CODEX_VERSION`，分别指向候选镜像引用和预期版本。矩阵等容器写入网关启动标记后安装临时凭据，再通过镜像内的正式启动器校验版本和网关协议。受控验收使用合成授权和本地假上游。[镜像发布工作流](../.github/workflows/docker-images.yml)
+
+### 默认 Codex 沙箱
+
+在与目标 Host 使用相同内核和容器安全配置的隔离 Docker daemon 上单独运行。测试用正式 Workspace 容器配置启动镜像，从容器内以 `coder` 用户经正式启动器执行 `codex exec`。由固定版 Codex 选择默认沙箱。通过条件是假上游按顺序收到两步实际工具结果，且客户端收到完成事件。
+
+```sh
+CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_GATEWAY_DNS=host.docker.internal \
+  go test -count=1 -v ./cmd/server -run '^TestPinnedCodexGatewayDefaultSandbox$'
+```
+
+出现 `bwrap` 错误时，核对 Host 是否允许非特权用户创建用户命名空间，以及容器的 seccomp 和 AppArmor 配置。[Docker seccomp](https://docs.docker.com/engine/security/seccomp/) · [Docker AppArmor](https://docs.docker.com/engine/security/apparmor/)
+
+### 分机验证
 
 分机验收时保持浏览器、控制面和 Docker Host 的网络路径可区分。Agent mTLS 与 SSH 直连分别跑一次。在工作容器内验证 DNS、TLS、Upgrade、SSE flush、`codex --version`、`codex exec` 及 `codex app-server`。浏览器回环须到达控制面宿主。[Docker 验证入口](../CONTRIBUTING.md#docker-验收) · [网络配置](operations.md#配置两条网络路径)
 
@@ -106,8 +119,10 @@ DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
 
 | 场景 | 层与环境 | 最近通过的提交 | 结果与证据 |
 | --- | --- | --- | --- |
-| [镜像与分机验证](#镜像与分机验证)的受控矩阵 | 隔离 Colima Docker，`codex-cli 0.172.0`，合成授权与假上游 | 无，原记录未写受验提交 | Docker 矩阵 10 项通过，明细见[受控执行记录](#受控执行记录)。 |
-| [Codex 启动配置](#codex-启动配置) | 本机 `codex-cli 0.172.0`、Python 3.14.6、合成授权与 ChatGPT WS 假上游 | `faccae222c6168013d0ba7315b771c48c3e6ed40` | 原生矩阵 16 项通过。首个生成请求含 `CLOUDEX_GLOBAL_AGENTS` 与 `additional_tools` 中的 `fixture_ping`。写入和清除后的文件符合预期。Docker 本轮未运行。 |
+| [镜像与分机验证](#镜像与分机验证)的受控矩阵 | 隔离 Colima Docker 29.5.2，`codex-cli 0.172.0`，合成授权与假上游 | 无，原记录未写受验提交 | 2026-12-10，基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的工作树构建标准镜像，等待网关启动标记后 16 项均通过。将 `gateway-init` 延后 2 秒时，原夹具的 `docker/codex-ws` 在准备容器时报 `workspace gateway credential operation failed`，加入等待后完成两次工具往返。 |
+| [默认 Codex 沙箱](#默认-codex-沙箱) | 隔离 Colima，Docker 29.5.2，Linux 6.8.0-117-generic arm64，`codex-cli 0.172.0`，本地构建的标准工作镜像 | 无 | 2026-12-10，基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的工作树重跑仍在首个工具处失败，输出 `bwrap: No permissions to create a new namespace`。沿用 Workspace 容器安全配置的 `strace` 捕获 `clone` 请求组合命名空间时返回 `EPERM`。实际 OCI 配置的内置 seccomp 只允许 `clone` 的命名空间掩码为零，拒绝了该调用。 |
+| [Host 接入凭据路径](../apps/api/internal/agentlink/gateway_credential_test.go) | 隔离 Colima Docker，`codex-cli 0.172.0`，合成凭据 | 无 | 2026-12-10 的工作树验收中，Agent mTLS 和 SSH 直连两项通过，两条路径均检查了启动配置和指令落盘。 |
+| [Codex 启动配置](#codex-启动配置) | 本机 `codex-cli 0.172.0`、Python 3.14.6、合成授权与 ChatGPT WS 假上游 | `faccae222c6168013d0ba7315b771c48c3e6ed40` | 原生矩阵 16 项通过。2026-12-10 的工作树重新通过原生启动配置场景。首个生成请求含 `CLOUDEX_GLOBAL_AGENTS` 与 `additional_tools` 中的 `fixture_ping`，写入和清除后的文件符合预期。 |
 | [固定客户端与受控上游](#固定客户端与受控上游)的原生矩阵 | 本机 `codex-cli 0.172.0`、Python 3.14.6、合成授权与假上游 | `faccae222c6168013d0ba7315b771c48c3e6ed40` | 原生矩阵 16 项通过，其中两渠道 WS 与强制 SSE 的压缩场景各 1 项。每项的压缩请求带回 `call_fixture_1`，新窗口续写恰好送达一次并完成。Docker 本轮未运行。 |
 | [真实账号验收](#真实账号验收)：两渠道 WS 与 SSE 的工具往返及撤权 | 独立 Colima Docker，`codex-cli 0.172.0`，`gpt-6.2-sol` | 无，原记录的提交不可达且没有等价提交 | 通过，明细见[真实账号执行记录](#真实账号执行记录)。该轮未覆盖正常到期刷新、Codex 专属 workspace 路由和实际分机 Host。 |
 | [换回原授权的镜像复验](#换回原授权的镜像复验) | 隔离的本地 Colima Docker，`codex-cli 0.172.0`，`gpt-6.2-sol` | `375a5720a57556ac3fb4401d19bf768ec8ce5277` | 通过，WebSocket 与 SSE 两轮 A → B → A，明细见[真实账号执行记录](#真实账号执行记录)。 |
@@ -130,7 +145,6 @@ DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
 
 - 换绑在两个方向验证了实际拨号前、上游 `101` 与下游确认之间、网络写入和在途 SSE。仅 W1 改绑，旧工具结果无法继续转发，W2 继续使用 A。刷新故障测试覆盖 W1/W2 共享一次兑换、已兑换但未落库后恢复、重授权后迟到结果，以及独立授权不受撤销影响。[转发竞态测试](../apps/api/internal/codexgateway/transport_test.go) · [刷新和撤销测试](../apps/api/internal/codexgateway/service_test.go)
 - Agent mTLS 与固定主机密钥的 SSH 分别核验了实际 Docker 凭据安装路径。控制面生命周期测试覆盖了真实的容器操作与数据库重启。Host 离线用运行时检查故障注入。浏览器回环和 SSH 转发经独立的本地监听地址验证。[Host 接入测试](../apps/api/internal/agentlink/gateway_credential_test.go) · [生命周期测试](../apps/api/cmd/server/gateway_lifecycle_test.go) · [回调转发测试](../apps/api/cmd/server/gateway_callback_tunnel_test.go)
-- Colima 内的 Codex 内嵌 `bwrap` 沙箱因无法创建用户命名空间而拒绝执行工具。Docker 矩阵使用上述测试选项验证客户端、启动器、TLS 和工具协议。部署 Host 的默认内嵌沙箱能力需要在其实际容器内单独验证。
 
 ### 真实账号执行记录
 

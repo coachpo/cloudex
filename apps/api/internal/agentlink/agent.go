@@ -247,6 +247,14 @@ func (a *executor) execute(ctx context.Context, peer *exchange, req request) (an
 		return a.mutate(ctx, req)
 	case "inspect-gateway-credential", "install-gateway-credential":
 		return a.gatewayCredential(ctx, req)
+	case "has-image":
+		if req.Image == "" {
+			return nil, errors.New("workspace image reference required")
+		}
+		if a.HasImage == nil {
+			return nil, errors.New("workspace image inspection is unavailable")
+		}
+		return a.HasImage(ctx, req.Image)
 	case "inspect", "artifacts-absent":
 		if req.Spec == nil {
 			return nil, errors.New("workspace specification required")

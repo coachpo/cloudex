@@ -17,4 +17,5 @@ FROM debian:trixie-slim AS api
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/cloudex-server /usr/local/bin/cloudex-server
+COPY --from=build /build/internal/codexconfig/schema/LICENSE /build/internal/codexconfig/schema/NOTICE /usr/share/doc/cloudex-codex-config/
 ENTRYPOINT ["cloudex-server"]

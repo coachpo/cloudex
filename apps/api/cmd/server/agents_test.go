@@ -327,6 +327,26 @@ func TestAgentHeartbeatConfigure(t *testing.T) {
 	}, "", "", nil); err != nil {
 		t.Fatal(err)
 	}
+	remote, err := fixture.db.AddHost(t.Context(), "Remote Agent", "remote-enrollment", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.db.EnrollHost(t.Context(), remote.ID, "remote-enrollment", "remote-key"); err != nil {
+		t.Fatal(err)
+	}
+	const remoteImage = "workspace:remote"
+	if err := fixture.db.Heartbeat(t.Context(), remote.ID, "remote-key", store.HostReport{
+		Healthy: true, CPU: 100, Memory: 256 << 20, MaxOperations: 1,
+		Images: []store.ImageStatus{{Image: remoteImage, Ready: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.db.Create(t.Context(), store.Workspace{
+		ID: store.ID(), HostID: remote.ID, Name: "remote", Image: remoteImage, Branch: "main",
+		Desired: "stopped", CPU: 100, Memory: 256,
+	}, "", "", nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := fixture.db.SetWorkspaceImage(t.Context(), currentImage); err != nil {
 		t.Fatal(err)
 	}

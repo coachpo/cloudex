@@ -249,6 +249,10 @@ func (s *Store) ClaimOp(ctx context.Context, requireLocalLease ...bool) (o Opera
 		if e != nil {
 			return e
 		}
+		if o.Type == PurgeRetainedVolumes {
+			w, e = findRetainedWorkspace(ctx, tx, o.HostID, o.WorkspaceID)
+			return e
+		}
 		w, e = findWorkspace(ctx, tx, o.WorkspaceID)
 		if e != nil {
 			return e
@@ -308,13 +312,25 @@ func (s *Store) RetryOp(ctx context.Context, id, message string) error {
 	return affected(res, err, ErrBusy)
 }
 
-func (s *Store) RejectOp(ctx context.Context, id, message string) error {
-	return writeOperationResult(ctx, s.db, id, "failed", message)
-}
-
-func writeOperationResult(ctx context.Context, db executor, id, status, message string) error {
-	_, err := db.ExecContext(ctx, `UPDATE operations SET status=?,error=?,finished_at=? WHERE id=?`, status, message, now(), id)
-	return err
+func (s *Store) RejectOp(ctx context.Context, o Operation, message string, previous *Workspace) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var reacquired bool
+		err := tx.QueryRowContext(ctx, `UPDATE operations SET status='failed',error=?,finished_at=?
+ WHERE id=? AND status='running' AND attempts=? RETURNING reacquired_reservation`, message, now(), o.ID, o.Attempts).Scan(&reacquired)
+		if err != nil {
+			return missing(err)
+		}
+		if previous != nil {
+			_, err := tx.ExecContext(ctx, `UPDATE workspaces SET observed_state=?,error=?,paused=?,start_unverified=?,
+ updated_at=?,observation_version=observation_version+1 WHERE id=?`,
+				previous.Observed, previous.Error, previous.Paused, previous.StartUnverified, now(), o.WorkspaceID)
+			return err
+		}
+		if reacquired {
+			return resolveReservation(ctx, tx, o.WorkspaceID, false)
+		}
+		return nil
+	})
 }
 
 func (s *Store) FinishOp(ctx context.Context, o Operation, state string, c *Container, message string) error {
@@ -346,6 +362,12 @@ func (s *Store) finishOp(ctx context.Context, o Operation, state string, c *Cont
 		n, e := res.RowsAffected()
 		if e != nil || n == 0 {
 			return e
+		}
+		if o.Type == PurgeRetainedVolumes {
+			if status == "succeeded" {
+				return resolveReservation(ctx, tx, o.WorkspaceID, false)
+			}
+			return nil
 		}
 		if c != nil && status == "succeeded" {
 			if _, e := tx.ExecContext(ctx, `INSERT INTO containers(workspace_id,generation,docker_id,image_id,status,created_at,host_id)

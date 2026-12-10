@@ -86,10 +86,19 @@ func spec(w store.Workspace, gen int) runtime.Spec {
 var errStartUnverified = errors.New("verify started container")
 var errResetCheckpoint = errors.New("persist project volume change")
 
-// A rejection fails an operation without overwriting the existing observation.
-type rejection struct{ error }
+// A rejection fails an operation while keeping the current generation.
+type rejection struct {
+	error
+	previous *store.Workspace
+}
 
 func (r rejection) Unwrap() error { return r.error }
+
+type workspaceImageMissing struct{ image, host string }
+
+func (e workspaceImageMissing) Error() string {
+	return fmt.Sprintf("workspace image %q not found on Host %q; build or load it there first", e.image, e.host)
+}
 
 // A Start with this phase may have reached Docker even if the worker exited.
 const startMayHaveRun = 1
@@ -124,7 +133,7 @@ func (c *Control) operation(ctx context.Context) bool {
 			stop()
 		}
 	}
-	_, rejected := errors.AsType[rejection](e)
+	rejected, isRejected := errors.AsType[rejection](e)
 	if retry {
 		slog.Warn("lifecycle outcome unconfirmed; operation requeued", "operation", o.ID, "type", o.Type, "host", w.HostID, "error", e)
 	}
@@ -137,13 +146,14 @@ func (c *Control) operation(ctx context.Context) bool {
 			err = c.Store.FailCleanCreate(ctx, o, message)
 		case errors.Is(e, errStartUnverified):
 			err = c.Store.FailUnverifiedStart(ctx, o, message)
-		case rejected:
-			err = c.Store.RejectOp(ctx, o.ID, message)
+		case isRejected:
+			err = c.Store.RejectOp(ctx, o, message, rejected.previous)
 		default:
 			err = c.Store.FinishOp(ctx, o, state, container, message)
 		}
 		if err == nil {
-			if e == nil && state == "running" && c.Gateway != nil {
+			restoredRunning := rejected.previous != nil && rejected.previous.Observed == "running"
+			if c.Gateway != nil && (e == nil && state == "running" || restoredRunning) {
 				logError(ctx, "prepare Workspace gateway credential", c.ReconcileGateway(ctx, w))
 			}
 			break
@@ -172,7 +182,7 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 		case verifyStart:
 			err = fmt.Errorf("%w: %w", errStartUnverified, err)
 		case reject:
-			err = rejection{err}
+			err = rejection{error: err}
 		}
 	}()
 	target := spec(w, o.Target)
@@ -187,6 +197,8 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 		return engine.Inspect(ctx, target)
 	}
 	switch o.Type {
+	case store.PurgeRetainedVolumes:
+		return "", nil, engine.Purge(ctx, target, true)
 	case "delete":
 		for _, generation := range []int{w.Generation, w.Generation + 1} {
 			if generation > 0 {
@@ -202,6 +214,12 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 		}
 		return "deleted", nil, nil
 	case "rebuild", "reset":
+		if e := c.checkReplacementImage(ctx, engine, w, o, target); e != nil {
+			if _, missing := errors.AsType[workspaceImageMissing](e); missing && w.Observed == "rebuilding" && (o.Type == "rebuild" || o.Phase == 0) {
+				return "", nil, c.verifyPreviousContainer(ctx, w, e)
+			}
+			return "", nil, e
+		}
 		if e := c.Store.BeginReplacement(ctx, o); e != nil {
 			return "", nil, e
 		}
@@ -327,6 +345,66 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 	return state, &store.Container{ID: ci.ID, ImageID: ci.ImageID, Generation: o.Target, Status: ci.State}, nil
 }
 
+func (c *Control) checkReplacementImage(ctx context.Context, engine runtime.Engine, w store.Workspace, o store.Operation, target runtime.Spec) error {
+	ready, err := engine.HasImage(ctx, target.Image)
+	if err != nil {
+		return fmt.Errorf("check workspace image %q on assigned Host: %w", target.Image, err)
+	}
+	if ready {
+		return nil
+	}
+	// An interrupted replacement can resume its own candidate after the
+	// image was untagged. A Reset still at its purge phase cannot adopt one.
+	if w.Observed == "rebuilding" && (o.Type == "rebuild" || o.Phase != 0) {
+		candidate, err := engine.Inspect(ctx, target)
+		if err != nil && !errors.Is(err, runtime.ErrMissing) && !errors.Is(err, runtime.ErrOwnership) {
+			return fmt.Errorf("check existing replacement container: %w", err)
+		}
+		if err == nil && candidate.CreatedByOperation(o.ID) {
+			return nil
+		}
+	}
+	host := w.HostID
+	if assigned, err := c.Store.Host(ctx, w.HostID); err == nil {
+		host = assigned.Name
+	}
+	return workspaceImageMissing{image: target.Image, host: host}
+}
+
+func (c *Control) verifyPreviousContainer(ctx context.Context, w store.Workspace, imageErr error) error {
+	current, err := c.Inspect(ctx, w)
+	if errors.Is(err, runtime.ErrHostUnavailable) {
+		return fmt.Errorf("%w; could not verify the previous container: %w", imageErr, err)
+	}
+	if err != nil {
+		return imageErr
+	}
+	w.Paused, w.Error = current.State == "paused", ""
+	switch current.State {
+	case "running":
+		if w.StartUnverified {
+			err := c.verifyStartReadiness(ctx, w, current)
+			if errors.Is(err, runtime.ErrHostUnavailable) {
+				return fmt.Errorf("%w; could not confirm the previous container's SSH readiness: %w", imageErr, err)
+			}
+			if err != nil {
+				return imageErr
+			}
+		}
+		w.Observed, w.StartUnverified = "running", false
+	case "exited", "created":
+		w.Observed = "stopped"
+		if w.Desired == "running" {
+			w.Error = "Container stopped outside the control plane."
+		}
+	case "paused":
+		w.Observed, w.Error = "stopped", store.PausedObservation
+	default:
+		return imageErr
+	}
+	return rejection{error: imageErr, previous: &w}
+}
+
 func (c *Control) Inspect(ctx context.Context, w store.Workspace) (runtime.Container, error) {
 	if w.Generation == 0 {
 		return runtime.Container{}, store.ErrMissing
@@ -394,7 +472,7 @@ func (c *Control) reconcileWorkspace(ctx context.Context, w store.Workspace) err
 			return nil
 		}
 		info, e := c.Inspect(check, w)
-		if w.StartUnverified && e == nil && info.State == "running" && !c.readyAfterStart(check, w, info) {
+		if w.StartUnverified && e == nil && info.State == "running" && c.verifyStartReadiness(check, w, info) != nil {
 			return nil
 		}
 		state, message := w.Observed, w.Error
@@ -443,16 +521,16 @@ func (c *Control) reconcileWorkspace(ctx context.Context, w store.Workspace) err
 	return nil
 }
 
-func (c *Control) readyAfterStart(ctx context.Context, w store.Workspace, info runtime.Container) bool {
+func (c *Control) verifyStartReadiness(ctx context.Context, w store.Workspace, info runtime.Container) error {
 	if _, ok := c.gatewayRoute(info); !ok {
-		return false
+		return errors.New("the workspace is not attached to the SSH Gateway network")
 	}
 	engine := c.EngineFor(w.HostID)
 	if _, err := engine.SSHHostKey(ctx, info.ID); err != nil {
-		return false
+		return err
 	}
 	// A delayed Docker Start may have missed a key update while stopped.
-	return c.syncContainerSSHKeys(ctx, engine, w.ID, info.ID, nil) == nil
+	return c.syncContainerSSHKeys(ctx, engine, w.ID, info.ID, nil)
 }
 
 const outputLimit = 256 * 1024

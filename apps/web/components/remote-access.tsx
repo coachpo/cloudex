@@ -6,6 +6,7 @@ import Link from "next/link";
 import { ArrowUpRight, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton, Facts, Loading, Notice, Status, useCopyText } from "./shared";
+import { WorkspaceGatewayAccess } from "./workspace-gateway-access";
 import type { WorkspaceAccess } from "@/lib/api";
 import { localizeSSHMessage } from "@/lib/i18n";
 
@@ -22,15 +23,13 @@ function CopyText({label,value}:{label:string;value:string}) {
   </div>;
 }
 
-export function RemoteAccess({query:q}:{query:UseQueryResult<WorkspaceAccess,Error>}) {
+export function RemoteAccess({query:q,id,generation,running}:{query:UseQueryResult<WorkspaceAccess,Error>;id:string;generation:number;running:boolean}) {
   const { locale, t } = useT();
   const access=q.data;
-  if(!access) return <section className="panel"><div className="section-head"><h2>{t("remoteSsh")}</h2></div>
-    {q.error?<Notice error={q.error} retry={()=>q.refetch()}/>:<Loading label={t("checkingAccess")}/>}</section>;
-  const checkFailed=q.isError || access.status==="unavailable";
+  const checkFailed=q.isError || access?.status==="unavailable";
   return <>
     <div className="two-up">
-      <section className="panel view-grid" aria-labelledby="connect-desktop">
+      {access ? <section className="panel view-grid" aria-labelledby="connect-desktop">
         <div className="section-head mb-0"><div><h2 id="connect-desktop">{t("connectCodexDesktop")}</h2>
           <p>{t("sharedSshGateway")}</p></div>
           <Status state={access.status==="ready"?"connected":access.status==="unavailable"?"offline":access.status} label={t(labels[access.status])}/>
@@ -52,17 +51,19 @@ export function RemoteAccess({query:q}:{query:UseQueryResult<WorkspaceAccess,Err
             <span className="small muted">{t("codexConnections")}</span>
           </div>
         </div>}
-      </section>
+      </section> : <section className="panel"><div className="section-head"><h2>{t("remoteSsh")}</h2></div>
+        {q.error?<Notice error={q.error} retry={()=>q.refetch()}/>:<Loading label={t("checkingAccess")}/>}</section>}
       <div className="view-grid">
-        <section className="panel">
+        {access && <section className="panel">
           <div className="section-head"><h2>{t("sshNetwork")}</h2></div>
           <p className="muted leading-relaxed">{t("sshHopsPublicKey")} {access.bind.startsWith("127.")?
             t("sshLoopback"):
             t("sshPrivateNetwork")}</p>
-        </section>
+        </section>}
+        <WorkspaceGatewayAccess id={id} generation={generation} running={running}/>
       </div>
     </div>
-    {access.ssh_config&&access.known_hosts&&<section className="panel">
+    {access?.ssh_config&&access.known_hosts&&<section className="panel">
       <div className="section-head"><div><h2>{t("localSshSetup")}</h2><p>{t("installSshEntries")}</p></div></div>
       <div className="halves">
         <div className="grid min-w-0 content-start gap-3">

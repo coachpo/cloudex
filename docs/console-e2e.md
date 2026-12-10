@@ -25,17 +25,35 @@
 | U9 控制面异常回包。新开已登录的设置页 | 仅对真实页面读取 /settings 的那次 GET 用代理返回 HTTP 200、JSON 字符串 `"unexpected response"`；观察错误后放行正确响应并重试。 | 页面显示控制面未返回有效响应的错误，可恢复显示设置值。保留响应类型、状态和页面错误；若出现未捕获 TypeError、空白页或把异常值当保存结果均失败。 |
 | U10 保存 Codex 配置 | 从设置目录进入 Codex 配置，使用 Tab 进入两个文本框。先提交含保留键的 TOML，再改为有效内容并保存，最后清空两份文件并重载。分别用桌面和 320px 视口查看。 | 校验错误指出保留键并保留草稿。成功保存提交原文，清空重载后两项均为空。桌面文本框等宽，窄屏上下排列且页面无水平溢出。 |
 
-## 删除与授权保存的故障反馈
+## 模拟故障与恢复
 
 以下 Playwright 用例用模拟 API 注入故障。核对请求顺序和浏览器可见反馈。
 
 | 场景 | 操作 | 预期结果 |
 |---|---|---|
+| [Rebuild / Reset 失败反馈](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Workspace Settings 确认 Reset，模拟 `202` 后同一操作因缺镜像失败，并保持 Workspace 为 `running`。夹具同时返回无关失败记录。在同页页首提交 Rebuild 并模拟成功，再从 Access 页页首分别模拟 Rebuild 提交时拒绝和接受后失败。 | 发起页显示本次操作的失败及缺镜像原因，Workspace 继续显示 `Running`。其他和更早的失败不出现。发起新操作后撤下旧提示，成功不产生错误提示，提交时的拒绝仍显示。 |
+| [排队和 SSH 直连 Host 降级时保留终端](../apps/web/tests/console.browser.js) | 向已连接的模拟 Shell 写入变量，排队 Rebuild，然后将 Host 盘点状态改为 `degraded`。从终端按 Shift+Tab、Enter，再输入字符。取消排队后读回变量。另验证实际断开、容器换代、派发后重新排队及 Host 禁用。 | 原 WebSocket 在排队和降级时均可收发，取消后返回同一 Shell 中的变量。Shift+Tab 仍到达 Reconnect，Enter 不发新请求。实际断开显示 Disconnected，容器换代建立新连接，已派发的操作或 Host 禁用会关闭终端。 |
+| [加载终端时重新核对 Host 状态](../apps/web/tests/console.browser.js) | 暂挂首次连接的 xterm 脚本。将 Host 盘点状态改为 `degraded`，随后放行脚本，再恢复 Host 就绪。 | 脚本加载后仍没有创建 WebSocket。Host 恢复就绪时只建立一次连接。 |
 | [Host 删除回执丢失](../apps/web/tests/host-removal.browser.js) | 在 Host 详情确认删除，丢弃 DELETE 回执。分别让后续详情读取返回 `404`、返回原登记，或持续失败。 | `404` 时显示已移除，Hosts 列表和 Workspace 放置选项均移除该 Host。查到原登记时允许重试。读取失败时显示结果待确认，重新检查仅发读取请求。 |
+| [保留卷清理](../apps/web/tests/retained-volumes.browser.js) | 在 320px 视口打开离线 Host 的零预留清单，取消一次清理确认。模拟请求回执丢失，分别让后续 GET 返回原记录和新操作，再让已登记的操作失败。 | 零预留项仍显示且页面无水平溢出。取消后焦点回触发按钮。结果未确认时，同一次请求使用原幂等键。读到操作失败后，再确认会发出新的请求，成功后清单项移除。 |
+| [取消保留卷清理](../apps/web/tests/retained-volumes.browser.js) | 取消离线 Host 上尚未派发的清理，依次模拟派发抢先并重新排队、丢失取消回执且结果待确认、丢失取消回执但清单已显示取消。 | 只提交清单中的操作 ID。派发后撤下取消入口。读取结果未确认时允许重试，确认已取消后清除提示、保留卷行和预留，键盘焦点回到清理按钮。再次清理使用新的幂等键。 |
 | [Codex 授权保存失败](../apps/web/tests/grants.browser.js) | 到达授权确认页，令保存返回带具体错误的 `409`。暂挂随后的状态查询，再以 `404` 结束查询。 | 暂挂期间立即显示原错误，允许取消，保存按钮停用。收到 `404` 后撤下保存按钮，原错误仍可见。 |
 | [Codex 设备码复制](../apps/web/tests/grants.browser.js) | 拦截授权创建、轮询和取消的请求，返回测试码，拦截验证页导航。单击设备码和复制按钮，模拟剪贴板写入被拒绝，再点击 Copy code and open verification page。 | 单击选中完整代码，复制按钮和验证链接均写入原设备码。写入被拒绝时显示手动复制提示。验证链接同时在新标签页打开夹具返回的 URL。 |
+| [Codex 网关接入检查](../apps/web/tests/grants.browser.js) | 在 Access 页查看已安装的凭据，执行检查，先返回 `tls_failed`，再重试并返回 `reachable`。从本区打开授权设置。 | 打开页面不触发网关检查。每次手动检查只发出一个请求，依次显示 TLS 排查提示与鉴权成功。授权链接打开同一 Workspace 的绑定设置。 |
 
 ## 当前验收记录
+
+2026-12-10，基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的未提交工作区，在 Chromium 158.0.8127.108 和本地 Next.js 通过生命周期反馈夹具。修复前，Settings 收到 `202` 且轮询读到同一 Reset 失败后，缺镜像提示未出现。修复后，原页报告缺镜像原因，Workspace 仍显示 `Running`。同页页首发起成功的 Rebuild 后清除旧提示，Access 页页首仍分别展示 Rebuild 的立即拒绝和异步失败。
+
+2026-12-10，在基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的未提交工作区，Chromium 158.0.8127.108 经本地控制面和 SSH 直连访问独立 Docker 29.5.2 的真实 PTY。分别向浏览器注入未派发的 Rebuild、SSH Host 盘点降级及操作已取消的响应。同一 WebSocket 在三个阶段均收发，同一 Shell 的变量在取消后仍能读回。`TestDockerWorkspaceLifecycle` 在写入 `rebuilding` 后重启 worker，Rebuild 和 Reset 均因缺镜像记录失败，同时保留原 Docker ID 和工作树，并重新开放终端。
+
+基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的未提交工作区，在 Chromium 158.0.8127.108、本地控制面和独立 Docker 29.5.2 上通过 SSH 直连验证终端与保留卷清理。只将浏览器收到的 Host GET 改为 `degraded` 后，原 WebSocket 仍打开，同一个 Shell 保留变量并按新命令输出结果。删除测试 Workspace 保留两卷后，Host 详情确认清理，清单记录移除，控制面报告可用磁盘从 0 恢复至 4096 字节。同版浏览器也通过了保留卷清理的回执丢失夹具。
+
+同一基线的工作区在 Chromium 158.0.8127.108 通过取消清理的派发竞态和回执丢失夹具。独立 Docker 29.5.2 上，`TestDockerHostRemovalPreservesVolumes` 让测试 Host 的租约失效后排队并取消清理。恢复 Host 租约后两个 Docker 卷及 1024 字节预留均仍存在，移除 Host 返回 `204`。`TestRetainedVolumePurgeAPI` 另确认派发和重新排队后取消均返回 `409`。
+
+Chromium 158.0.8127.108 和本地 Next.js 在同一工作区通过终端浏览器夹具。模拟 Host 和 WebSocket 验证了单连接收发、重连按钮的键盘行为、实际断开、换代重连、派发后的重新排队及 Host 禁用。暂挂实际 xterm 脚本的回归确认，脚本在降级期间完成加载时不发起 WebSocket 请求，Host 恢复就绪后只打开一次。
+
+同一工作区在 Chromium 158.0.8127.108 和本地 Next.js 通过 `grants.browser.js`。Access 页只发出两次手动网关检查，先显示 TLS 排查提示，再确认鉴权成功。授权链接打开同一个 Workspace 的绑定设置。独立 Colima Docker 29.5.2 上，`TestDockerWorkspaceGatewayCheck` 使用正式工作镜像和受控 HTTPS 网关验证了真实容器请求、证书失败、路由重定向和鉴权拒绝。
 
 U10 在基于 `c6457666143b04b35254367bb6bf512ce4de29b8` 的未提交工作区通过浏览器夹具验收。Chromium 153 和本地 Next.js 使用模拟设置 API 核对键盘顺序、草稿保留、原文保存和清空重载。桌面两栏各 459px，320px 视口两栏上下排列且无水平溢出。完整控制面和 Docker 拓扑本轮未运行。
 

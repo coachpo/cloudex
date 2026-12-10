@@ -346,7 +346,7 @@ func (m *Manager) inventory(ctx context.Context, id string, d *runtime.Docker) (
 	if err != nil {
 		return store.HostReport{}, err
 	}
-	images, err := m.db.DesiredWorkspaceImages(ctx)
+	images, err := m.db.DesiredWorkspaceImages(ctx, id)
 	if err != nil {
 		return store.HostReport{}, errStorage
 	}

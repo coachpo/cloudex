@@ -23,6 +23,10 @@ Cloudex 由同一个 Go 控制面持有上游授权，并向工作容器提供 R
 
 管理员在 `config.toml` 指定的 `model` 如在当前目录中，就作为默认模型，否则取目录第一项。启动器保留管理员的环境过滤规则，并在 `shell_environment_policy.exclude` 或 `shell_environment_policy.filters` 中排除 `CLOUDEX_GATEWAY_TOKEN`。未绑定 Workspace 的 App Server 可在无管理员配置、无实例凭据的情况下建立协议连接。[设置接口](api.md#codex-启动配置) · [运维](operations.md#配置-codex-启动文件) · [ADR 0008](adr/0008-codex-startup-settings.md)
 
+### 接入检查
+
+Workspace 的 **Access → Codex 网关** 显示当前绑定和凭据安装状态。选择 **从容器检查网关**，由运行中的容器使用当前实例凭据请求 `/g/v1/codex-settings`，验证 DNS、连接、TLS、反向代理路由和鉴权。凭据保留在容器内，控制台仅显示诊断和对应的排查入口。模型目录和推理可用性需通过实际 Codex 会话验证。[管理 API](api.md#codex-授权和绑定)
+
 ## 授权身份和刷新
 
 授权创建后，渠道与身份固定。重授权确认同一注册、同一 subject，以及适用的上游用户和 workspace 后替换整份授权。选择了其他身份时，本次结果作废。成功替换递增授权代次 `grant_epoch`，已有绑定保留，旧会话上下文失去续写资格。

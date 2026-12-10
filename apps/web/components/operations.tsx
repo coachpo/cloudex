@@ -10,7 +10,10 @@ import { Empty, Notice, Status } from "./shared";
 import { statusName, type MessageKey, type Translate } from "@/lib/i18n";
 import { active, change, stamp, type Operation } from "@/lib/api";
 
-const verbs: Record<string, MessageKey | undefined> = { create: "create", start: "start", stop: "stop", rebuild: "rebuild", reset: "resetData", delete: "delete" };
+const verbs: Record<string, MessageKey | undefined> = {
+  create: "create", start: "start", stop: "stop", rebuild: "rebuild", reset: "resetData", delete: "delete",
+  "purge-retained-volumes": "purgeRetainedVolumes",
+};
 
 export function operationName(t: Translate, type: string) {
   const key = verbs[type];

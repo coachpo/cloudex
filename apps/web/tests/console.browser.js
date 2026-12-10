@@ -21,6 +21,8 @@ async page => {
     id: "op", workspace_id: workspace.id, type: "start", status: "succeeded",
     attempts: 1, target_generation: 1, created_at: timestamp,
   }];
+  const operationsPath = "/workspaces/fixture/operations";
+  const queuedRebuild = { ...operations[0], id: "queued-rebuild", type: "rebuild", status: "queued", attempts: 0, target_generation: 2 };
   const data = {
     "/auth/session": { username: "fixture" },
     "/auth/setup": { required: false },
@@ -29,9 +31,10 @@ async page => {
     "/hosts/fixture/capacity": host,
     "/hosts/fixture/containers": [],
     "/hosts/fixture/images": [],
+    "/hosts/fixture/retained-volumes": [],
     "/workspaces": [workspace],
     "/workspaces/fixture": workspace,
-    "/workspaces/fixture/operations": operations,
+    [operationsPath]: operations,
     "/workspaces/fixture/repository-credential": { configured: false, username: "" },
     "/workspaces/fixture/access": {
       has_public_keys: true, status: "ready", host: "127.0.0.1", bind: "127.0.0.1",
@@ -93,6 +96,11 @@ async page => {
     }
     if (path === "/workspaces/fixture/access" && failAccess) {
       return route.fulfill({ status: 409, json: { error: { code: "WORKSPACE_BUSY", message: "Access refresh fixture failure" } } });
+    }
+    if (path === "/operations/queued-rebuild/cancel" && request.method() === "POST") {
+      const cancelled = { ...queuedRebuild, status: "cancelled" };
+      data[operationsPath] = [cancelled, ...operations];
+      return route.fulfill({ json: { data: cancelled } });
     }
     if (path === "/workspaces" && request.method() === "GET" && failWorkspaces) {
       return route.fulfill({ status: 409, json: { error: { code: "FIXTURE_FAILURE", message: "Workspace list unavailable" } } });
@@ -390,13 +398,119 @@ async page => {
     }
 
     const terminalURL = origin.replace(/^http/, "ws") + "/api/v1/workspaces/fixture/terminal";
-    await page.routeWebSocket(terminalURL, () => {});
-    await page.goto(origin + "/workspaces/fixture/terminal");
-    await page.getByText("Connected", { exact: true }).waitFor();
-    await page.getByRole("textbox", { name: "Terminal input" }).focus();
+    const directHost = { ...host, connection_type: "ssh" };
+    data["/hosts/fixture"] = directHost;
+    const sockets = [];
+    await page.routeWebSocket(terminalURL, socket => {
+      sockets.push(socket);
+      let shellValue = "";
+      socket.onMessage(message => {
+        if (!Buffer.isBuffer(message)) return;
+        const key = message.toString();
+        if (key === "s") shellValue = "persistent shell value";
+        socket.send(Buffer.from(`${key === "v" ? shellValue : `shell echoed ${key}`}\r\n`));
+      });
+    });
+    const terminalPage = origin + "/workspaces/fixture/terminal";
+    const connected = page.getByText("Connected", { exact: true });
+    const terminalInput = page.getByRole("textbox", { name: "Terminal input" });
+    const reconnect = page.getByRole("button", { name: "Reconnect" });
+    await page.goto(terminalPage);
+    await connected.waitFor();
+    await terminalInput.focus();
     await page.keyboard.press("Shift+Tab");
-    check(await focused(page.getByRole("button", { name: "Reconnect" })),
-      "Shift+Tab skipped the control immediately before the terminal");
+    check(await focused(reconnect), "Shift+Tab skipped the control immediately before the terminal");
+
+    // Queuing and cancelling must leave the same shell in place.
+    const terminalRows = page.locator(".xterm-rows");
+    await terminalInput.press("s");
+    await terminalRows.getByText("shell echoed s", { exact: true }).waitFor();
+    data[operationsPath] = [queuedRebuild, ...operations];
+    const queued = page.getByText(/Lifecycle operation: Rebuild · Queued/);
+    await queued.waitFor();
+    check(await connected.isVisible(), "An undispatched rebuild closed the active terminal");
+    check(await reconnect.isDisabled(), "Reconnect was available while the rebuild was queued");
+    await terminalInput.press("q");
+    await terminalRows.getByText("shell echoed q", { exact: true }).waitFor();
+
+    data["/hosts/fixture"] = { ...directHost, healthy: false, status: "degraded" };
+    await page.getByText(/Degraded\. Showing the last reported workspace state\./).waitFor();
+    check(await connected.isVisible(), "An SSH inventory failure closed the active terminal");
+    check(await reconnect.isDisabled(), "Reconnect was available during SSH inventory failure");
+    await terminalInput.focus();
+    await page.keyboard.press("Shift+Tab");
+    check(await focused(reconnect), "Shift+Tab could not leave the terminal during SSH inventory failure");
+    await page.keyboard.press("Enter");
+    await terminalInput.press("x");
+    await page.locator(".xterm-rows").getByText("shell echoed x", { exact: true }).waitFor();
+    check(sockets.length === 1, "Input during SSH inventory failure used a new WebSocket");
+    const cancelStatus = await page.evaluate(async () => (await fetch("/api/v1/operations/queued-rebuild/cancel", { method: "POST" })).status);
+    check(cancelStatus === 200, "The queued rebuild cancellation failed");
+    await queued.waitFor({ state: "hidden" });
+    await terminalInput.press("v");
+    await terminalRows.getByText("persistent shell value", { exact: true }).waitFor();
+    check(sockets.length === 1, "Queuing and cancelling opened a different shell");
+
+    await sockets[0].close({ code: 1000 });
+    await page.getByText("Disconnected", { exact: true }).waitFor();
+    await page.goto(terminalPage);
+    await page.getByText("The terminal is unavailable until the host is ready.").waitFor();
+    check(sockets.length === 1, "A new terminal opened while SSH inventory was degraded");
+
+    data["/hosts/fixture"] = directHost;
+    await connected.waitFor();
+    check(sockets.length === 2, "A new terminal stayed blocked after the Host recovered");
+    data["/workspaces/fixture"] = { ...workspace, generation: 2 };
+    await page.getByText("Generation 2", { exact: true }).waitFor();
+    await connected.waitFor();
+    check(sockets.length === 3, "The terminal did not reconnect to the new container generation");
+
+    // Hold the real xterm chunk so admission changes before the async import resolves.
+    let releaseChunk;
+    let markHeld;
+    const heldChunk = new Promise(resolve => { markHeld = resolve; });
+    const waitForChunkRelease = new Promise(resolve => { releaseChunk = resolve; });
+    const chunkPattern = "**/_next/static/chunks/**/*.js";
+    const holdTerminalChunk = async route => {
+      const response = await route.fetch();
+      if ((await response.text()).includes("xterm-rows")) {
+        markHeld(route.request().url());
+        await waitForChunkRelease;
+      }
+      await route.fulfill({ response });
+    };
+    await page.route(chunkPattern, holdTerminalChunk);
+    try {
+      await page.goto(terminalPage);
+      const chunk = await heldChunk;
+      data["/hosts/fixture"] = { ...directHost, healthy: false, status: "degraded" };
+      await page.getByText(/Degraded\. Showing the last reported workspace state\./).waitFor();
+      const chunkDelivered = page.waitForResponse(chunk);
+      releaseChunk();
+      await (await chunkDelivered).finished();
+      await page.waitForFunction(url => performance.getEntriesByName(url).some(entry => entry.responseEnd > 0), chunk);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      check(sockets.length === 3, "The terminal dialed after the host degraded during xterm loading");
+      data["/hosts/fixture"] = directHost;
+      await connected.waitFor();
+      check(sockets.length === 4, "The terminal did not dial once the host became ready again");
+    } finally {
+      releaseChunk();
+      await page.unroute(chunkPattern, holdTerminalChunk);
+    }
+
+    data[operationsPath] = [{ ...queuedRebuild, attempts: 1 }, ...operations];
+    await page.getByText("The terminal is unavailable until the workspace operation finishes.").waitFor();
+    check(await connected.count() === 0, "A previously dispatched rebuild left the old terminal mounted");
+    data[operationsPath] = operations;
+    await connected.waitFor();
+    check(sockets.length === 5, "The terminal did not reconnect once the dispatched operation finished");
+    data["/hosts/fixture"] = { ...directHost, scheduling_state: "disabled" };
+    await page.getByText("The terminal is unavailable until the host is ready.").waitFor();
+    check(await connected.count() === 0, "Disabling the host left the terminal mounted");
+    data["/workspaces/fixture"] = workspace;
+    data["/hosts/fixture"] = host;
+    data[operationsPath] = operations;
 
     // Next streams the matched workspace route and renders its not-found boundary after headers are sent.
     for (const [path, status] of [["/unknown", 404], ["/workspaces/fixture/unknown", 200]]) {

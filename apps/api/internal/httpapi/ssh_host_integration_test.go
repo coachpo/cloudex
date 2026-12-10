@@ -245,13 +245,14 @@ func TestSSHHostWorkspaceAccess(t *testing.T) {
 	if after := inspect(); after.ID != before.ID || after.State != "running" {
 		t.Fatal("Start did not resume the same remote container")
 	}
+	api.shell(path, 80, 24, "cmp ssh-host-test ~/ssh-host-test && printf 'START%s\\n' '_OK'", "START_OK")
 	lifecycle("rebuild", nil)
 	if inspect().ID == before.ID {
 		t.Fatal("Rebuild reused old container")
 	}
-	api.shell(path, 80, 24, "cmp ssh-host-test ~/ssh-host-test && printf 'REBUILD%s\\n' '_OK'", "REBUILD_OK")
+	api.shell(path, 80, 24, "test \"$(cat ssh-host-test)\" = "+instance+" && test ! -e ~/ssh-host-test && cp ssh-host-test ~/ssh-host-test && printf 'REBUILD%s\\n' '_OK'", "REBUILD_OK")
 	lifecycle("reset", map[string]string{"confirm": id})
-	api.shell(path, 80, 24, "test ! -e ssh-host-test && test \"$(cat ~/ssh-host-test)\" = "+instance+" && printf 'RESET%s\\n' '_OK'", "RESET_OK")
+	api.shell(path, 80, 24, "test ! -e ssh-host-test && test ! -e ~/ssh-host-test && printf 'RESET%s\\n' '_OK'", "RESET_OK")
 	next := access()
 	if next.Fingerprint != initial.Fingerprint {
 		t.Fatal("Reset replaced the Workspace SSH host key")

@@ -36,9 +36,14 @@ async page => {
     "/workspaces": [w1, w2],
     "/workspaces/w1": w1,
     "/workspaces/w1/operations": [],
+    "/workspaces/w1/access": {
+      status: "ready", alias: "workspace-one", project_path: "/workspace/project", bind: "127.0.0.1",
+      host: "127.0.0.1", port: 2222, user: "coder", has_public_keys: true,
+    },
   };
   const grants = [a];
   let binding = { workspace_id: w1.id, grant_id: a.id, binding_revision: 8, readiness: "ready" };
+  let gatewayChecks = 0;
   let started, attemptNumber = 0, callbackReturned = false, confirmed = 0, revoked = 0, rotated = 0, removed = 0;
   let deviceConfirmed = 0, deviceCancelled = 0;
   let expireOnConfirm = false, conflictOnConfirm = false, confirmationUnavailable = false;
@@ -79,6 +84,10 @@ async page => {
     const request = route.request();
     const path = request.url().slice(base.length);
     if (path === "/grants") return ok(route, { grants });
+    if (path === "/workspaces/w1/gateway-check" && request.method() === "POST") {
+      gatewayChecks++;
+      return ok(route, { status: gatewayChecks === 1 ? "tls_failed" : "reachable" });
+    }
     if (path === "/grant-authorizations" && request.method() === "POST") {
       started = request.postDataJSON();
       callbackReturned = false;
@@ -398,6 +407,18 @@ async page => {
       page.waitForURL(origin + "/workspaces/w1/settings#workspace-grant"),
       cardA.getByRole("link", { name: w1.name }).click(),
     ]);
+    await page.getByRole("navigation", { name: "Workspace views" }).getByRole("link", { name: "Access" }).click();
+    const gatewayAccess = page.getByRole("region", { name: "Codex gateway", exact: true });
+    const checkGateway = gatewayAccess.getByRole("button", { name: "Check gateway from container", exact: true });
+    await gatewayAccess.getByText("Container credential installed", { exact: true }).waitFor();
+    expect(gatewayChecks === 0, "Opening Access contacted the gateway from the container without a request");
+    await checkGateway.click();
+    await gatewayAccess.getByRole("status").filter({ hasText: "The gateway TLS connection failed" }).waitFor();
+    await checkGateway.click();
+    await gatewayAccess.getByRole("status").filter({ hasText: "authenticated successfully" }).waitFor();
+    expect(gatewayChecks === 2, "The gateway check was not explicitly requested twice");
+    await gatewayAccess.getByRole("link", { name: "Manage workspace authorization", exact: true }).click();
+    await page.waitForURL(origin + "/workspaces/w1/settings#workspace-grant");
     const workspace = page.getByRole("region", { name: "Codex gateway", exact: true });
     const select = workspace.getByLabel("Choose authorization", { exact: true });
     const apply = workspace.getByRole("button", { name: "Apply authorization", exact: true });
@@ -454,7 +475,7 @@ async page => {
     await cardB.waitFor({ state: "hidden" });
     expect(removed === 1 && grants[0] === a, "Deleting the unbound grant also affected the other channel");
     return {
-      confirmed, deviceConfirmed, deviceCancelled, manualConfirmed, requestedRevisions, rotated, revoked, removed,
+      confirmed, deviceConfirmed, deviceCancelled, manualConfirmed, requestedRevisions, rotated, revoked, removed, gatewayChecks,
       deviceCopy: { selectedCode, buttonClipboard, linkClipboard, verificationURL, manualCopyText, overlappingCopyText, ...deviceLayout },
     };
   } finally {

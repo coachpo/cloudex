@@ -85,6 +85,8 @@ func (s *Server) Handler(web http.Handler) http.Handler {
 				r.Get("/images", s.imagesForHost)
 				r.Get("/operations", s.operationsForHost)
 				r.Get("/reservations", s.reservationsForHost)
+				r.Get("/retained-volumes", s.retainedVolumesForHost)
+				r.Post("/retained-volumes/{workspace}/purge", s.purgeRetainedVolumes)
 			})
 			r.Get("/workspaces", s.workspaces)
 			r.Post("/workspaces", s.createWorkspace)
@@ -110,6 +112,7 @@ func (s *Server) Handler(web http.Handler) http.Handler {
 					r.Put("/grant-binding", s.changeGrantBinding)
 					r.Delete("/grant-binding", s.changeGrantBinding)
 					r.Post("/gateway-credential/rotate", s.rotateGatewayCredential)
+					r.Post("/gateway-check", s.probeWorkspaceGateway)
 				}
 			})
 			r.Get("/operations", s.operations)

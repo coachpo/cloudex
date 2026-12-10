@@ -3,12 +3,14 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
 
+	"github.com/coachpo/cloudex/apps/api/internal/codexconfig"
 	"github.com/coachpo/cloudex/apps/api/internal/remote"
 	"github.com/coachpo/cloudex/apps/api/internal/store"
 	"github.com/distribution/reference"
@@ -82,6 +84,15 @@ func (s *Server) setCodexSettings(w http.ResponseWriter, r *http.Request) {
 			invalid("config.toml cannot set the reserved key " + key + ".")
 			return
 		}
+	}
+	if err := codexconfig.Validate(config); err != nil {
+		var field codexconfig.InvalidField
+		if errors.As(err, &field) {
+			invalid(field.Error())
+		} else {
+			failure(w, r, err)
+		}
+		return
 	}
 	settings := store.CodexSettings{ConfigTOML: *configTOML, AgentsMD: *agentsMD}
 	send(w, r, settings, s.Store.SetCodexSettings(r.Context(), settings))

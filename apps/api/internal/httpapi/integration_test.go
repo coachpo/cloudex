@@ -634,6 +634,71 @@ printf 'after\n' > tracked.txt`) {
 			t.Fatalf("Purge did not remove volume %q: %v", volume, err)
 		}
 	}
+
+	settings, err := s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureImage := "cloudex/workspace-replacement-test:" + instance[:12]
+	if _, err := docker.ImageTag(ctx, client.ImageTagOptions{Source: settings.WorkspaceImage, Target: fixtureImage}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := docker.ImageRemove(cleanup, fixtureImage, client.ImageRemoveOptions{}); err != nil && !errdefs.IsNotFound(err) {
+			t.Error(err)
+		}
+	})
+	if err := s.SetWorkspaceImage(ctx, fixtureImage); err != nil {
+		t.Fatal(err)
+	}
+	frozenID, frozenPath, original := create("replacement preflight")
+	if err := s.SetWorkspaceImage(ctx, settings.WorkspaceImage); err != nil {
+		t.Fatal(err)
+	}
+	if !a.exec(d, original.ID, `printf 'keep' > project-fixture && printf 'keep' > ~/.home-fixture`) {
+		t.Fatal("could not prepare existing Workspace files")
+	}
+	if _, err := docker.ImageRemove(ctx, fixtureImage, client.ImageRemoveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	missingImageResult := func(kind string, op acceptance) {
+		t.Helper()
+		var result store.Operation
+		waitFor(t, kind+" result with missing image", func() bool {
+			a.call("GET", "/operations/"+op.Op, nil, 200, &result)
+			return result.Status == "failed" || result.Status == "succeeded"
+		})
+		if result.Status != "failed" || !strings.Contains(result.Error, fixtureImage) {
+			t.Fatalf("%s did not report the missing recorded image: %+v", kind, result)
+		}
+		var current runtime.Container
+		a.call("GET", frozenPath+"/inspect", nil, 200, &current)
+		if current.ID != original.ID || current.State != "running" || !a.exec(d, original.ID, `test "$(cat project-fixture)" = keep && test "$(cat ~/.home-fixture)" = keep`) {
+			t.Fatalf("%s with a missing image changed the current container or its files", kind)
+		}
+	}
+	for _, kind := range []string{"rebuild", "reset"} {
+		a.call("POST", frozenPath+"/"+kind, map[string]string{"confirm": frozenID}, 202, &op)
+		missingImageResult(kind, op)
+	}
+	for _, kind := range []string{"rebuild", "reset"} {
+		stop()
+		stop = nil
+		a.call("POST", frozenPath+"/"+kind, map[string]string{"confirm": frozenID}, 202, &op)
+		claimed, _, err := s.ClaimOp(ctx)
+		if err != nil || claimed.ID != op.Op {
+			t.Fatalf("claim %s before worker restart: %+v, %v", kind, claimed, err)
+		}
+		// Resume from the durable mark of a worker that exited before its first Docker mutation.
+		if err := s.BeginReplacement(ctx, claimed); err != nil {
+			t.Fatal(err)
+		}
+		stop = run()
+		missingImageResult(kind+" replay", op)
+		a.shell(frozenPath, 80, 24, `test "$(cat project-fixture)" = keep && printf 'REPLAY%s\n' '_READY'`, "REPLAY_READY")
+	}
 }
 
 func TestDockerHostRemovalPreservesVolumes(t *testing.T) {
@@ -646,13 +711,17 @@ func TestDockerHostRemovalPreservesVolumes(t *testing.T) {
 	}
 	t.Cleanup(func() { docker.Close() })
 	for _, fixture := range []struct {
-		name  string
-		purge bool
-		disk  int64
+		name         string
+		purge        bool
+		disk         int64
+		cleanupLater bool
+		cancel       bool
 	}{
-		{"purged", true, 1024},
-		{"retained", false, 1024},
-		{"retained with zero reservation", false, 0},
+		{name: "purged", purge: true, disk: 1024},
+		{name: "retained", disk: 1024},
+		{name: "retained with zero reservation"},
+		{name: "retained then purged", disk: 1024, cleanupLater: true},
+		{name: "retained after cancelling offline cleanup", disk: 1024, cancel: true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			ctx, db := t.Context(), newDB(t)
@@ -660,7 +729,7 @@ func TestDockerHostRemovalPreservesVolumes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			host, _, _ := addDeletionAgent(t, db, "online")
+			host, _, serial := addDeletionAgent(t, db, "online")
 			engine, err := runtime.NewRemoteDocker(instance, host, func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return docker.Dialer()(ctx)
 			}, nil)
@@ -710,6 +779,66 @@ func TestDockerHostRemovalPreservesVolumes(t *testing.T) {
 			var deletion acceptance
 			a.call("DELETE", "/workspaces/"+w.ID, map[string]any{"confirm": w.ID, "purge": fixture.purge}, 202, &deletion)
 			a.opDone(deletion.Op)
+			if fixture.cleanupLater {
+				path := "/hosts/" + host + "/retained-volumes"
+				var retained []store.RetainedVolumes
+				a.call("GET", path, nil, 200, &retained)
+				if len(retained) != 1 || retained[0].WorkspaceID != w.ID || retained[0].ReservedDiskBytes != fixture.disk {
+					t.Fatalf("retained volumes after Workspace deletion: %+v", retained)
+				}
+				for _, mount := range container.Mounts {
+					if _, err := docker.VolumeInspect(ctx, mount.Name, client.VolumeInspectOptions{}); err != nil {
+						t.Fatalf("Delete did not retain %s: %v", mount.Destination, err)
+					}
+					if mount.Destination == "/workspace" {
+						if _, err := docker.VolumeRemove(ctx, mount.Name, client.VolumeRemoveOptions{}); err != nil {
+							t.Fatalf("remove the test project volume out of band: %v", err)
+						}
+					}
+				}
+				var cleanup acceptance
+				a.call("POST", path+"/"+w.ID+"/purge", map[string]any{"confirm": w.ID}, 202, &cleanup)
+				a.opDone(cleanup.Op)
+				a.call("GET", path, nil, 200, &retained)
+				capacity, err := db.Host(ctx, host)
+				if err != nil || len(retained) != 0 || capacity.Reserved.Disk != 0 {
+					t.Fatalf("cleanup did not settle resource accounting: %+v %+v %v", retained, capacity.Reserved, err)
+				}
+			}
+			if fixture.cancel {
+				if err := db.ExpireHostLease(ctx, host); err != nil {
+					t.Fatal(err)
+				}
+				hostPath := "/hosts/" + host
+				path := hostPath + "/retained-volumes"
+				var cleanup acceptance
+				a.call("POST", path+"/"+w.ID+"/purge", map[string]any{"confirm": w.ID}, 202, &cleanup)
+				a.expectProblem("DELETE", hostPath, nil, 409, "HOST_HAS_PENDING_OPERATIONS")
+				var retained []store.RetainedVolumes
+				a.call("GET", path, nil, 200, &retained)
+				if len(retained) != 1 || !retained[0].CleanupCanCancel || retained[0].CleanupOperationID != cleanup.Op {
+					t.Fatalf("offline purge should be cancellable: %+v", retained)
+				}
+				var cancelled store.Operation
+				a.call("POST", "/operations/"+cleanup.Op+"/cancel", nil, 200, &cancelled)
+				if cancelled.Status != "cancelled" || cancelled.Attempts != 0 {
+					t.Fatalf("cancelled cleanup was dispatched: %+v", cancelled)
+				}
+				if err := db.Heartbeat(ctx, host, serial, store.HostReport{Healthy: true, MaxOperations: 2, CPU: 4000, Memory: 8 << 30}); err != nil {
+					t.Fatal(err)
+				}
+				a.call("GET", path, nil, 200, &retained)
+				capacity, err := db.Host(ctx, host)
+				if err != nil || capacity.Status != "online" || capacity.Reserved.Disk != fixture.disk || len(retained) != 1 ||
+					retained[0].CleanupStatus != "cancelled" || retained[0].CleanupCanCancel || retained[0].ReservedDiskBytes != fixture.disk {
+					t.Fatalf("resuming the Host lost the cancelled cleanup or reservation: %+v %+v %v", retained, capacity, err)
+				}
+				for _, mount := range container.Mounts {
+					if _, err := docker.VolumeInspect(ctx, mount.Name, client.VolumeInspectOptions{}); err != nil {
+						t.Fatalf("resuming the Host lost %s after cancellation: %v", mount.Destination, err)
+					}
+				}
+			}
 			a.call("DELETE", "/hosts/"+host, nil, 204, nil)
 			a.call("GET", "/operations/"+deletion.Op, nil, 404, nil)
 			if _, err := db.WorkspaceReservation(ctx, w.ID); !errors.Is(err, store.ErrMissing) {
@@ -717,8 +846,9 @@ func TestDockerHostRemovalPreservesVolumes(t *testing.T) {
 			}
 			for _, mount := range container.Mounts {
 				_, err := docker.VolumeInspect(ctx, mount.Name, client.VolumeInspectOptions{})
-				if (fixture.purge && !errdefs.IsNotFound(err)) || (!fixture.purge && err != nil) {
-					t.Fatalf("volume %s after Host removal (purge=%t): %v", mount.Destination, fixture.purge, err)
+				removed := fixture.purge || fixture.cleanupLater
+				if (removed && !errdefs.IsNotFound(err)) || (!removed && err != nil) {
+					t.Fatalf("volume %s after Host removal (removed=%t): %v", mount.Destination, removed, err)
 				}
 			}
 		})

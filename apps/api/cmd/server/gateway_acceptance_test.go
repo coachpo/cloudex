@@ -39,10 +39,10 @@ import (
 )
 
 type acceptanceCase struct {
-	name, channel, expectedTransport string
-	fault                            fixtureFault
-	forceSSE, appServer, interactive bool
-	startupSettings                  *store.CodexSettings
+	name, channel, expectedTransport                 string
+	fault                                            fixtureFault
+	forceSSE, appServer, interactive, defaultSandbox bool
+	startupSettings                                  *store.CodexSettings
 }
 
 type acceptanceClient struct {
@@ -54,15 +54,8 @@ type acceptanceClient struct {
 // the real tmpfs installer and uses the workspace image's normal entrypoints.
 // Every OpenAI-shaped endpoint is a loopback fixture.
 func TestPinnedCodexGatewayMatrix(t *testing.T) {
-	bin, dockerHost := os.Getenv("CLOUDEX_TEST_CODEX_BIN"), os.Getenv("CLOUDEX_TEST_GATEWAY_DNS")
-	image, version := os.Getenv("CLOUDEX_TEST_WORKSPACE_IMAGE"), os.Getenv("CLOUDEX_TEST_CODEX_VERSION")
-	if (image != "" || version != "") && (image == "" || version == "" || dockerHost == "") {
-		t.Fatal("set CLOUDEX_TEST_WORKSPACE_IMAGE, CLOUDEX_TEST_CODEX_VERSION and CLOUDEX_TEST_GATEWAY_DNS together for a candidate image")
-	}
-	if dockerHost != "" && os.Getenv("CLOUDEX_TEST_DOCKER") != "1" {
-		t.Fatal("set CLOUDEX_TEST_DOCKER=1 only with a disposable Docker daemon")
-	}
-	if bin == "" && dockerHost == "" {
+	bin, dockerClient := os.Getenv("CLOUDEX_TEST_CODEX_BIN"), dockerGatewayAcceptanceClient(t)
+	if bin == "" && dockerClient.gatewayHost == "" {
 		t.Skip("set CLOUDEX_TEST_CODEX_BIN to a pinned Codex binary, or use a disposable Docker daemon with CLOUDEX_TEST_DOCKER=1 and CLOUDEX_TEST_GATEWAY_DNS")
 	}
 	cases := []acceptanceCase{
@@ -96,22 +89,45 @@ func TestPinnedCodexGatewayMatrix(t *testing.T) {
 			})
 		})
 	}
-	if dockerHost != "" {
-		if image == "" {
-			image, version = store.DefaultWorkspaceImage, codexupstream.CodexClientVersion
-		}
-		client := acceptanceClient{gatewayHost: dockerHost, image: image, version: version}
+	if dockerClient.gatewayHost != "" {
 		t.Run("docker", func(t *testing.T) {
 			for _, tc := range cases {
-				t.Run(tc.name, func(t *testing.T) { runGatewayCase(t, tc, client) })
+				t.Run(tc.name, func(t *testing.T) { runGatewayCase(t, tc, dockerClient) })
 			}
 			t.Run("codex-interactive", func(t *testing.T) {
 				runGatewayCase(t, acceptanceCase{
 					channel: codexupstream.ChannelCodex, expectedTransport: "ws", interactive: true,
-				}, client)
+				}, dockerClient)
 			})
 		})
 	}
+}
+
+// Exercise the installed client's default sandbox on the target Docker Host.
+func TestPinnedCodexGatewayDefaultSandbox(t *testing.T) {
+	client := dockerGatewayAcceptanceClient(t)
+	if client.gatewayHost == "" {
+		t.Skip("set CLOUDEX_TEST_DOCKER=1 and CLOUDEX_TEST_GATEWAY_DNS for a disposable Docker daemon")
+	}
+	runGatewayCase(t, acceptanceCase{
+		channel: codexupstream.ChannelCodex, expectedTransport: "ws", defaultSandbox: true,
+	}, client)
+}
+
+func dockerGatewayAcceptanceClient(t *testing.T) acceptanceClient {
+	t.Helper()
+	gatewayHost := os.Getenv("CLOUDEX_TEST_GATEWAY_DNS")
+	image, version := os.Getenv("CLOUDEX_TEST_WORKSPACE_IMAGE"), os.Getenv("CLOUDEX_TEST_CODEX_VERSION")
+	if (image != "" || version != "") && (image == "" || version == "" || gatewayHost == "") {
+		t.Fatal("set CLOUDEX_TEST_WORKSPACE_IMAGE, CLOUDEX_TEST_CODEX_VERSION and CLOUDEX_TEST_GATEWAY_DNS together for a candidate image")
+	}
+	if gatewayHost != "" && os.Getenv("CLOUDEX_TEST_DOCKER") != "1" {
+		t.Fatal("set CLOUDEX_TEST_DOCKER=1 only with a disposable Docker daemon")
+	}
+	if image == "" {
+		image, version = store.DefaultWorkspaceImage, codexupstream.CodexClientVersion
+	}
+	return acceptanceClient{gatewayHost: gatewayHost, image: image, version: version}
 }
 
 type acceptanceCommands struct {
@@ -269,6 +285,9 @@ func runGatewayCase(t *testing.T, tc acceptanceCase, client acceptanceClient) {
 		}
 	} else {
 		commands = prepareContainerCodex(t, ctx, db, op, workspace, service, trust, client.gatewayHost)
+		if tc.defaultSandbox {
+			commands.sandbox = ""
+		}
 	}
 	version, err := commands.make("--version").Output()
 	if err != nil || strings.TrimSpace(string(version)) != "codex-cli "+client.version {
@@ -667,6 +686,9 @@ func prepareContainerCodex(t *testing.T, ctx context.Context, db *store.Store, o
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := waitForAcceptanceGatewayBoot(ctx, engine, spec, info); err != nil {
+		t.Fatal(err)
+	}
 	workspace = finishAcceptanceWorkspace(t, ctx, db, op, info)
 	if err := service.ReconcileGateway(ctx, workspace, info, engine); err != nil {
 		t.Fatal(err)
@@ -680,8 +702,6 @@ func prepareContainerCodex(t *testing.T, ctx context.Context, db *store.Store, o
 	if err != nil || status != 0 {
 		t.Fatalf("prepare controlled workspace: status %d (%v)\n%s", status, err, output.String())
 	}
-	// This disposable Docker fixture supplies its own container boundary.
-	// Its kernel does not support the client's nested Linux sandbox.
 	dockerCommand := func(mode string, args ...string) *exec.Cmd {
 		prefix := []string{"exec", mode, "--user", "coder", "--workdir", runtime.WorkDir, info.ID, "env"}
 		prefix = append(prefix, acceptanceProxyEnv(gatewayHost, cert)...)
@@ -693,6 +713,8 @@ func prepareContainerCodex(t *testing.T, ctx context.Context, db *store.Store, o
 		return exec.CommandContext(ctx, "docker", append(prefix, args...)...)
 	}
 	return acceptanceCommands{
+		// The protocol matrix relies on the disposable container boundary so
+		// it can run on a Host that cannot create the nested Codex sandbox.
 		cwd: runtime.WorkDir, sandbox: "danger-full-access",
 		make: func(args ...string) *exec.Cmd { return dockerCommand("-i", args...) },
 		tty:  func(args ...string) *exec.Cmd { return dockerCommand("-t", args...) },
@@ -709,7 +731,11 @@ func runAcceptanceExec(t *testing.T, commands acceptanceCommands, forceSSE, unkn
 		args = append(args, "-c", fmt.Sprintf("model_auto_compact_token_limit=%d", fixtureCompactLimit),
 			"-c", fmt.Sprintf("compact_prompt=%q", fixtureCompactPrompt))
 	}
-	args = append(args, "exec", "--json", "--ephemeral", "-s", commands.sandbox, "--skip-git-repo-check", "Call the fixture tools and report their result.")
+	args = append(args, "exec", "--json", "--ephemeral")
+	if commands.sandbox != "" {
+		args = append(args, "-s", commands.sandbox)
+	}
+	args = append(args, "--skip-git-repo-check", "Call the fixture tools and report their result.")
 	output, err := commands.make(args...).CombinedOutput()
 	if unknown {
 		if err == nil || bytes.Contains(output, []byte(`"type":"turn.completed"`)) ||
@@ -720,6 +746,9 @@ func runAcceptanceExec(t *testing.T, commands acceptanceCommands, forceSSE, unkn
 		return
 	}
 	if err != nil || !bytes.Contains(output, []byte(fixtureSuccess)) || !bytes.Contains(output, []byte(`"type":"turn.completed"`)) {
+		if commands.sandbox == "" && bytes.Contains(output, []byte("bwrap:")) {
+			t.Fatalf("Codex could not run tools in the default Linux sandbox. Check the Docker Host's unprivileged user namespaces and the container's seccomp/AppArmor profiles: %v\n%s", err, output)
+		}
 		t.Fatalf("Codex did not complete the fixture turn: %v\n%s", err, output)
 	}
 	if compact {

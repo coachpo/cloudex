@@ -48,14 +48,14 @@ export function Status({state, label}: {state: string; label?: string}) {
   return <span className="status" data-state={state}>{label ?? statusName(t, state)}</span>;
 }
 
-export function Notice({error, retry, announce = true}: {error: Error; retry?: () => void; announce?: boolean}) {
+export function Notice({error, heading, retry, announce = true}: {error: Error; heading?: string; retry?: () => void; announce?: boolean}) {
   const { locale, t } = useT();
   const detail = error instanceof APIError
     ? error.message === noResponseMessage ? t("requestNoResponse") : localizeProblem(locale, error.code, error.message)
     : error.message;
   return <div className="notice" role={announce ? "alert" : undefined}>
     <CircleAlert aria-hidden="true" strokeWidth={2}/>
-    <p className="notice-body"><b>{t("requestFailed")}</b>{" "}{detail}</p>
+    <p className="notice-body"><b>{heading ?? t("requestFailed")}</b>{" "}{detail}</p>
     {retry && <Button type="button" variant="outline" size="xs" onClick={retry}>{t("retry")}</Button>}
   </div>;
 }

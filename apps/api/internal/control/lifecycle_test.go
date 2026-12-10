@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/coachpo/cloudex/apps/api/internal/runtime"
@@ -19,9 +20,15 @@ type lifecycleEngine struct {
 	starts     int
 	purged     []string
 	inspectErr error // returned by the next Inspect only
+	sshKeyErr  error
 	startErr   error // returned by the next Start before touching the container
 	stop       func(*runtime.Container) error
 	ensure     func() error
+	hasImage   func(string) bool
+}
+
+func (e *lifecycleEngine) HasImage(_ context.Context, image string) (bool, error) {
+	return e.hasImage == nil || e.hasImage(image), nil
 }
 
 func (e *lifecycleEngine) Inspect(_ context.Context, s runtime.Spec) (runtime.Container, error) {
@@ -42,6 +49,9 @@ func (e *lifecycleEngine) Ensure(_ context.Context, s runtime.Spec) (runtime.Con
 		}
 	}
 	if e.containers[s.Generation] == nil {
+		if e.hasImage != nil && !e.hasImage(s.Image) {
+			return runtime.Container{}, fmt.Errorf("workspace image %q not found", s.Image)
+		}
 		e.containers[s.Generation] = &runtime.Container{
 			ID: fmt.Sprintf("generation-%d", s.Generation), ImageID: "fixture", State: "created",
 			Labels: map[string]string{runtime.CreationOperationLabel: s.CreationOperationID},
@@ -61,6 +71,9 @@ func (e *lifecycleEngine) container(id string) *runtime.Container {
 
 func (e *lifecycleEngine) SyncAuthorizedKeys(context.Context, string, []string) error { return nil }
 func (e *lifecycleEngine) SSHHostKey(context.Context, string) (string, error) {
+	if e.sshKeyErr != nil {
+		return "", e.sshKeyErr
+	}
 	return "fixture-host-key", nil
 }
 
@@ -266,6 +279,232 @@ func TestLifecycleRemovesVolumesOnlyForResetAndPurge(t *testing.T) {
 				t.Fatalf("%s removed %v, want %v: %+v", tc.kind, engine.purged, tc.purged, op)
 			}
 		})
+	}
+}
+
+func TestReplacementRejectsMissingImageBeforeRemovingCurrentResources(t *testing.T) {
+	for _, operation := range []string{"rebuild", "reset"} {
+		for _, state := range []string{"running", "stopped"} {
+			t.Run(operation+"/"+state, func(t *testing.T) {
+				ctx := t.Context()
+				db, w, ci := seedRecoveryWorkspace(t, state, nil)
+				const newDefault = "workspace:next"
+				if err := db.SetWorkspaceImage(ctx, newDefault); err != nil {
+					t.Fatal(err)
+				}
+				engine := &lifecycleEngine{
+					containers: map[int]*runtime.Container{w.Generation: &ci},
+					hasImage:   func(ref string) bool { return ref == newDefault },
+				}
+				controller := &Control{Store: db, Engine: engine}
+				op := runOperation(t, controller, w.ID, operation, false)
+				if _, err := controller.Inspect(ctx, w); err != nil || len(engine.purged) != 0 {
+					t.Fatalf("replacement touched the existing resources: inspect error=%v purged=%v", err, engine.purged)
+				}
+				current, err := db.Workspace(ctx, w.ID)
+				if err != nil || current.Generation != w.Generation || current.ProjectVolumeRevision != w.ProjectVolumeRevision ||
+					current.Observed != state || current.Desired != state {
+					t.Fatalf("replacement changed the Workspace: %+v, %v", current, err)
+				}
+				if op.Status != "failed" || !strings.Contains(op.Error, w.Image) || !strings.Contains(op.Error, "Host") {
+					t.Fatalf("expected the operation to report the missing recorded image: %+v", op)
+				}
+			})
+		}
+	}
+}
+
+func TestInterruptedReplacementRechecksUntaggedImage(t *testing.T) {
+	for _, kind := range []string{"rebuild", "reset"} {
+		for _, created := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/candidate=%v", kind, created), func(t *testing.T) {
+				ctx := t.Context()
+				db, w, ci := seedRecoveryWorkspace(t, "running", nil)
+				engine := &lifecycleEngine{containers: map[int]*runtime.Container{w.Generation: &ci}}
+				op := beginInterruptedReplacement(t, db, w.ID, kind)
+				var candidate runtime.Container
+				if created {
+					var err error
+					delete(engine.containers, w.Generation)
+					target := spec(w, op.Target)
+					target.CreationOperationID = op.ID
+					if kind == "reset" {
+						target.ProjectVolumeRevision, err = db.AdvanceResetVolume(ctx, op)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					candidate, err = engine.Ensure(ctx, target)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := db.RequeueOperations(ctx); err != nil {
+					t.Fatal(err)
+				}
+				engine.hasImage = func(string) bool { return false }
+				gateway := &lifecycleGateway{}
+				controller := &Control{Store: db, Engine: &credentialEngine{lifecycleEngine: engine}, Gateway: gateway}
+				if !controller.operation(ctx) {
+					t.Fatal("worker did not replay the replacement")
+				}
+				result, err := db.Operation(ctx, op.ID)
+				if err != nil || len(engine.purged) != 0 {
+					t.Fatalf("replacement replay purged the project: %+v, %v, purged=%v", result, err, engine.purged)
+				}
+				if created {
+					current, err := db.Container(ctx, w.ID, op.Target)
+					if result.Status != "succeeded" || err != nil || current.ID != candidate.ID {
+						t.Fatalf("replacement did not adopt its existing candidate: op=%+v container=%+v err=%v", result, current, err)
+					}
+				} else {
+					current, recorded, err := db.ReadyContainer(ctx, w.ID)
+					if result.Status != "failed" || !strings.Contains(result.Error, w.Image) || engine.containers[w.Generation] == nil ||
+						err != nil || current.Observed != "running" || current.Generation != w.Generation || recorded.ID != ci.ID {
+						t.Fatalf("failed replacement did not leave its old container accessible: op=%+v workspace=%+v record=%+v err=%v", result, current, recorded, err)
+					}
+					if len(gateway.reconciled) != 1 || gateway.reconciled[0].ID != ci.ID {
+						t.Fatalf("gateway was not reconciled for the recovered instance: %+v", gateway.reconciled)
+					}
+				}
+			})
+		}
+	}
+}
+
+func beginInterruptedReplacement(t *testing.T, db *store.Store, workspace, kind string) store.Operation {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := db.Enqueue(ctx, workspace, kind, false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	op, _, err := db.ClaimOp(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.BeginReplacement(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
+func TestInterruptedReplacementVerifiesPreviousContainerAndVolume(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, dockerState, observed string
+		mismatched, volumeAdvanced        bool
+	}{
+		{name: "stopped", kind: "rebuild", dockerState: "exited", observed: "stopped"},
+		{name: "paused", kind: "reset", dockerState: "paused", observed: "stopped"},
+		{name: "missing", kind: "rebuild", observed: "error"},
+		{name: "mismatched ID", kind: "reset", dockerState: "running", observed: "error", mismatched: true},
+		{name: "unusable container", kind: "rebuild", dockerState: "dead", observed: "error"},
+		{name: "advanced Reset volume", kind: "reset", dockerState: "running", observed: "error", volumeAdvanced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, w, ci := seedRecoveryWorkspace(t, "running", nil)
+			engine := &lifecycleEngine{containers: make(map[int]*runtime.Container), hasImage: func(string) bool { return false }}
+			if tc.dockerState != "" {
+				ci.State = tc.dockerState
+				if tc.mismatched {
+					ci.ID = "unrecorded-container"
+				}
+				engine.containers[w.Generation] = &ci
+			}
+			op := beginInterruptedReplacement(t, db, w.ID, tc.kind)
+			if tc.volumeAdvanced {
+				if _, err := db.AdvanceResetVolume(ctx, op); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.RequeueOperations(ctx); err != nil {
+				t.Fatal(err)
+			}
+			controller := &Control{Store: db, Engine: engine}
+			if !controller.operation(ctx) {
+				t.Fatal("worker did not replay the replacement")
+			}
+			result, err := db.Operation(ctx, op.ID)
+			if err != nil || result.Status != "failed" || !strings.Contains(result.Error, w.Image) || len(engine.purged) != 0 {
+				t.Fatalf("unexpected replay result: %+v, %v, purged=%v", result, err, engine.purged)
+			}
+			current, err := db.Workspace(ctx, w.ID)
+			if err != nil || current.Observed != tc.observed || current.Paused != (tc.dockerState == "paused") || current.Generation != w.Generation || current.Desired != w.Desired {
+				t.Fatalf("unexpected observation after the failed operation: %+v, %v", current, err)
+			}
+			if _, _, err := db.ReadyContainer(ctx, w.ID); !errors.Is(err, store.ErrBusy) {
+				t.Fatalf("workspace unexpectedly accepted interactive access: %v", err)
+			}
+		})
+	}
+}
+
+func TestInterruptedReplacementWaitsForHostToVerifyOldContainer(t *testing.T) {
+	ctx := t.Context()
+	db, w, ci := seedRecoveryWorkspace(t, "running", nil)
+	op := beginInterruptedReplacement(t, db, w.ID, "reset")
+	if err := db.RequeueOperations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const serial = "fixture-serial"
+	if err := db.SetLocalHostCertificate(ctx, serial); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Heartbeat(ctx, store.LocalHostID, serial, store.HostReport{Healthy: true, MaxOperations: 1}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &lifecycleEngine{
+		containers: map[int]*runtime.Container{w.Generation: &ci},
+		hasImage:   func(string) bool { return false },
+		inspectErr: runtime.ErrHostUnavailable,
+	}
+	controller := &Control{Store: db, Agents: reconciliationAgents{engines: map[string]runtime.Engine{store.LocalHostID: engine}}}
+	if !controller.operation(ctx) {
+		t.Fatal("worker did not replay the replacement")
+	}
+	result, err := db.Operation(ctx, op.ID)
+	if err != nil || result.Status != "queued" || !strings.Contains(result.Error, "could not verify the previous container") || len(engine.purged) != 0 {
+		t.Fatalf("worker did not preserve the operation for a later verification: %+v, %v, purged=%v", result, err, engine.purged)
+	}
+}
+
+func TestInterruptedReplacementRetriesUnverifiedStartWhenHostDisconnects(t *testing.T) {
+	ctx := t.Context()
+	db, w, ci := seedRecoveryWorkspace(t, "running", nil)
+	observed, err := db.Workspace(ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Observe(ctx, observed, "error", "Start outcome is unknown", false, true); err != nil {
+		t.Fatal(err)
+	}
+	op := beginInterruptedReplacement(t, db, w.ID, "reset")
+	if err := db.RequeueOperations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const serial = "fixture-serial"
+	if err := db.SetLocalHostCertificate(ctx, serial); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Heartbeat(ctx, store.LocalHostID, serial, store.HostReport{Healthy: true, MaxOperations: 1}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &lifecycleEngine{
+		containers: map[int]*runtime.Container{w.Generation: &ci},
+		hasImage:   func(string) bool { return false },
+		sshKeyErr:  runtime.ErrHostUnavailable,
+	}
+	controller := &Control{Store: db, Agents: reconciliationAgents{engines: map[string]runtime.Engine{store.LocalHostID: engine}}}
+	if !controller.operation(ctx) {
+		t.Fatal("worker did not replay the replacement")
+	}
+	result, err := db.Operation(ctx, op.ID)
+	if err != nil || result.Status != "queued" || !strings.Contains(result.Error, "SSH readiness") || len(engine.purged) != 0 {
+		t.Fatalf("worker did not preserve the operation for SSH verification: %+v, %v, purged=%v", result, err, engine.purged)
+	}
+	observed, err = db.Workspace(ctx, w.ID)
+	if err != nil || !observed.StartUnverified || observed.Observed != "rebuilding" || observed.Generation != w.Generation {
+		t.Fatalf("retry lost the unverified start or the old generation: %+v, %v", observed, err)
 	}
 }
 

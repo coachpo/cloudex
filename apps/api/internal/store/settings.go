@@ -57,9 +57,9 @@ func (s *Store) SetCodexSettings(ctx context.Context, settings CodexSettings) er
 	return err
 }
 
-func (s *Store) DesiredWorkspaceImages(ctx context.Context) ([]string, error) {
+func (s *Store) DesiredWorkspaceImages(ctx context.Context, hostID string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE((SELECT value FROM meta WHERE key='setting.workspace_image'), ?) AS image
- UNION SELECT image FROM workspaces WHERE deleted_at IS NULL ORDER BY image`, DefaultWorkspaceImage)
+ UNION SELECT image FROM workspaces WHERE assigned_host_id=? AND deleted_at IS NULL ORDER BY image`, DefaultWorkspaceImage, hostID)
 	return collect(rows, err, func(r scanner) (image string, err error) {
 		err = r.Scan(&image)
 		return image, err

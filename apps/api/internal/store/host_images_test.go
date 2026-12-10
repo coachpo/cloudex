@@ -33,13 +33,23 @@ func TestFreshDatabaseStoresAndReplacesHostImages(t *testing.T) {
 	}
 }
 
-func TestDesiredWorkspaceImagesIncludeOnlyCurrentDefaultAndLiveWorkspaces(t *testing.T) {
+func TestDesiredWorkspaceImagesIncludeCurrentDefaultAndLiveWorkspacesOnHost(t *testing.T) {
 	s, ctx := testStore(t), t.Context()
-	if got, err := s.DesiredWorkspaceImages(ctx); err != nil || !slices.Equal(got, []string{DefaultWorkspaceImage}) {
-		t.Fatalf("initial desired images = %v, %v", got, err)
+	worker := connectedHost(t, s, "worker", Resources{CPU: 2000, Memory: 2 * gib, Disk: gib})
+	assertImages := func(hostID string, want ...string) {
+		t.Helper()
+		if got, err := s.DesiredWorkspaceImages(ctx, hostID); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("desired images on Host %q = %v, %v; want %v", hostID, got, err, want)
+		}
 	}
+	assertImages(LocalHostID, DefaultWorkspaceImage)
+	assertImages(worker.ID, DefaultWorkspaceImage)
 	const next = "workspace:next"
 	if err := s.SetWorkspaceImage(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	remote := hostWorkspace(worker, "remote Workspace")
+	if _, err := s.Create(ctx, remote, "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, image := range []string{"workspace:z", next, "workspace:z", "workspace:deleted"} {
@@ -54,9 +64,8 @@ func TestDesiredWorkspaceImagesIncludeOnlyCurrentDefaultAndLiveWorkspaces(t *tes
 			}
 		}
 	}
-	if got, err := s.DesiredWorkspaceImages(ctx); err != nil || !slices.Equal(got, []string{next, "workspace:z"}) {
-		t.Fatalf("desired images after changing default = %v, %v", got, err)
-	}
+	assertImages(LocalHostID, next, "workspace:z")
+	assertImages(worker.ID, remote.Image, next)
 }
 
 func TestRebuildAndResetReacquireUsingRecordedImage(t *testing.T) {
@@ -94,6 +103,16 @@ func TestRebuildAndResetReacquireUsingRecordedImage(t *testing.T) {
 			}
 			if reservation, err := s.WorkspaceReservation(ctx, w.ID); err != nil || reservation.Status != "reserved" {
 				t.Fatalf("%s did not reacquire reservation: %+v %v", operation, reservation, err)
+			}
+			claimed, _, err := s.ClaimOp(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RejectOp(ctx, claimed, "workspace image not found on assigned Host", nil); err != nil {
+				t.Fatal(err)
+			}
+			if reservation, err := s.WorkspaceReservation(ctx, w.ID); err != nil || reservation.Status != "released" {
+				t.Fatalf("rejected %s kept its unused reservation: %+v %v", operation, reservation, err)
 			}
 		})
 	}
