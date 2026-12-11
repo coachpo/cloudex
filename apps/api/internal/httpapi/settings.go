@@ -12,7 +12,6 @@ import (
 
 	"github.com/coachpo/cloudex/apps/api/internal/codexconfig"
 	"github.com/coachpo/cloudex/apps/api/internal/remote"
-	"github.com/coachpo/cloudex/apps/api/internal/store"
 	"github.com/distribution/reference"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
@@ -55,34 +54,64 @@ func (s *Server) setCodexSettings(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	var configTOML, agentsMD *string
-	if err := json.Unmarshal(in.ConfigTOML, &configTOML); err != nil || configTOML == nil {
+	replace := r.Method == http.MethodPut
+	configTOML, valid := optionalSettingString(in.ConfigTOML)
+	if !valid || replace && configTOML == nil {
 		invalid("config_toml must be a string.")
 		return
 	}
-	if err := json.Unmarshal(in.AgentsMD, &agentsMD); err != nil || agentsMD == nil {
+	agentsMD, valid := optionalSettingString(in.AgentsMD)
+	if !valid || replace && agentsMD == nil {
 		invalid("agents_md must be a string.")
 		return
 	}
-	if len(*configTOML) > maxFileBytes || strings.ContainsRune(*configTOML, 0) {
+	if configTOML == nil && agentsMD == nil {
+		invalid("Send config_toml or agents_md. Use an empty string to clear a file.")
+		return
+	}
+	if configTOML != nil && (len(*configTOML) > maxFileBytes || strings.ContainsRune(*configTOML, 0)) {
 		invalid("config.toml must be at most 32 KiB and contain no NUL characters.")
 		return
 	}
-	if len(*agentsMD) > maxFileBytes || strings.ContainsRune(*agentsMD, 0) {
+	if agentsMD != nil && (len(*agentsMD) > maxFileBytes || strings.ContainsRune(*agentsMD, 0)) {
 		invalid("AGENTS.md must be at most 32 KiB and contain no NUL characters.")
 		return
 	}
+	updated := make(map[string]string, 2)
+	if configTOML != nil {
+		if !validateCodexTOML(w, r, *configTOML, invalid) {
+			return
+		}
+		updated["config_toml"] = *configTOML
+	}
+	if agentsMD != nil {
+		updated["agents_md"] = *agentsMD
+	}
+	send(w, r, updated, s.Store.PatchCodexSettings(r.Context(), configTOML, agentsMD))
+}
+
+// An omitted field is valid for PATCH; a supplied null is not a string.
+func optionalSettingString(raw json.RawMessage) (*string, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	var value *string
+	err := json.Unmarshal(raw, &value)
+	return value, err == nil && value != nil
+}
+
+func validateCodexTOML(w http.ResponseWriter, r *http.Request, contents string, invalid func(string)) bool {
 	var config map[string]any
-	configBytes := []byte(*configTOML)
+	configBytes := []byte(contents)
 	if err := toml.Unmarshal(configBytes, &config); err != nil || hasUnsupportedCodexTOML(configBytes) {
 		invalid("config.toml must be valid TOML.")
-		return
+		return false
 	}
 	for _, key := range []string{"model_provider", "model_providers", "model_catalog_json",
 		"cli_auth_credentials_store", "openai_base_url", "chatgpt_base_url"} {
 		if _, exists := config[key]; exists {
 			invalid("config.toml cannot set the reserved key " + key + ".")
-			return
+			return false
 		}
 	}
 	if err := codexconfig.Validate(config); err != nil {
@@ -92,10 +121,9 @@ func (s *Server) setCodexSettings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			failure(w, r, err)
 		}
-		return
+		return false
 	}
-	settings := store.CodexSettings{ConfigTOML: *configTOML, AgentsMD: *agentsMD}
-	send(w, r, settings, s.Store.SetCodexSettings(r.Context(), settings))
+	return true
 }
 
 func hasUnsupportedCodexTOML(config []byte) bool {
@@ -154,26 +182,42 @@ func (s *Server) setWorkspaceImage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) setAccessSettings(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		SSHHost            *string `json:"ssh_host"`
-		AgentPublicAddress *string `json:"agent_public_address"`
+		SSHHost            json.RawMessage `json:"ssh_host"`
+		AgentPublicAddress json.RawMessage `json:"agent_public_address"`
 	}
 	if !parse(w, r, &in, false) {
 		return
 	}
-	if in.SSHHost == nil || in.AgentPublicAddress == nil {
+	sshHost, validSSH := optionalSettingString(in.SSHHost)
+	agentAddress, validAgent := optionalSettingString(in.AgentPublicAddress)
+	if !validSSH || !validAgent {
+		bad(w, r, "The SSH hostname and Agent public address must be strings. Use an empty string to clear a field.")
+		return
+	}
+	if r.Method == http.MethodPut && (sshHost == nil || agentAddress == nil) {
 		bad(w, r, "Send both the SSH hostname and the Agent public address. Use an empty string to clear a field.")
 		return
 	}
-	if *in.SSHHost != "" && !remote.ValidHost(*in.SSHHost) {
+	if sshHost == nil && agentAddress == nil {
+		bad(w, r, "Send the SSH hostname or the Agent public address. Use an empty string to clear a field.")
+		return
+	}
+	if sshHost != nil && *sshHost != "" && !remote.ValidHost(*sshHost) {
 		problem(w, r, http.StatusBadRequest, "INVALID_SSH_HOST", "Enter a DNS name or IPv4 address for the SSH hostname.")
 		return
 	}
-	if *in.AgentPublicAddress != "" && !validAgentPublicAddress(*in.AgentPublicAddress) {
+	if agentAddress != nil && *agentAddress != "" && !validAgentPublicAddress(*agentAddress) {
 		problem(w, r, http.StatusBadRequest, "INVALID_AGENT_PUBLIC_ADDRESS", "Enter a hostname or IP address with a port from 1 to 65535.")
 		return
 	}
-	err := s.Store.SetAccessSettings(r.Context(), *in.SSHHost, *in.AgentPublicAddress)
-	send(w, r, map[string]string{"ssh_host": *in.SSHHost, "agent_public_address": *in.AgentPublicAddress}, err)
+	updated := make(map[string]string, 2)
+	if sshHost != nil {
+		updated["ssh_host"] = *sshHost
+	}
+	if agentAddress != nil {
+		updated["agent_public_address"] = *agentAddress
+	}
+	send(w, r, updated, s.Store.PatchAccessSettings(r.Context(), sshHost, agentAddress))
 }
 
 func validAgentPublicAddress(address string) bool {

@@ -19,13 +19,17 @@
 
 SSH 公钥设置接受 `public_keys` 数组，替换全局列表。空数组撤销全部公钥。Workspace 的 Access 接口提供连接信息及是否配置公钥，其中 `alias` 是 SSH 配置的 [Host 名](workspace-access.md#ssh-接入信息)。在线 Host 向运行中或已暂停的容器下发失败时，返回 `SSH_KEY_SYNC_FAILED`，已保存的公钥列表仍用于 Gateway 鉴权。
 
-SSH 主机名和 Agent 公开地址一起提交，空字符串清除对应设置。SSH 配置在主机名为空时使用绑定地址，新签发的注册材料使用当前 Agent 公开地址。默认工作镜像的修改立即适用于模板和新建的 Workspace。Host 的镜像就绪记录覆盖当前默认镜像和归属该 Host 的未删除 Workspace 所用镜像。完整 Docker 镜像清单另行查询。[默认工作镜像](operations.md#默认工作镜像)
+`PUT /api/v1/settings/access` 整体替换 SSH 主机名 `ssh_host` 和 Agent 公开地址 `agent_public_address`，两项必填。`PATCH /api/v1/settings/access` 只更新提供的字段；至少提供一项，值必须为字符串，空字符串清除对应设置。一次请求中的改动原子提交，成功返回本次提交的字段。同一字段以最后提交的值为准。SSH 主机名为空时使用绑定地址，新签发的注册材料使用当前 Agent 公开地址。
+
+默认工作镜像的修改立即适用于模板和新建的 Workspace。Host 的镜像就绪记录覆盖当前默认镜像和归属该 Host 的未删除 Workspace 所用镜像。完整 Docker 镜像清单另行查询。[默认工作镜像](operations.md#默认工作镜像)
 
 Cordon 或禁用的 Host 也可调整磁盘预留容量和操作并发上限。[磁盘预留](operations.md#主机磁盘预留容量) · [操作并发](operations.md#主机操作并发上限)
 
+`GET /api/v1/operations` 返回最近 100 条操作。`GET /api/v1/operations/summary` 返回 `{"in_flight":数值}`，统计全部排队或运行中的操作（含保留卷清理），不受历史列表条数限制。
+
 ## Codex 启动配置
 
-`GET /api/v1/settings` 在设置响应中返回 `codex_config_toml` 和 `codex_agents_md`，两者都是字符串。`PUT /api/v1/settings/codex` 接受 `{"config_toml":"…","agents_md":"…"}`，两项必填，整体替换并在成功响应中回显该对象。空字符串清除对应文件的配置。
+`GET /api/v1/settings` 在设置响应中返回 `codex_config_toml` 和 `codex_agents_md`，两者都是字符串。`PUT /api/v1/settings/codex` 接受 `{"config_toml":"…","agents_md":"…"}`，两项必填，整体替换。`PATCH /api/v1/settings/codex` 接受其中至少一项，只更新提供的字段。两种写入均原子提交，成功只回显请求中的字段；空字符串清除对应文件，`null` 无效。同一字段以最后提交的值为准。
 
 每项最多 32 KiB，且不得含 NUL。`config_toml` 须符合启动器支持的 TOML 1.0 和固定版本 Codex 发布的配置 schema。日期年份从 `0001` 起。顶层保留键为 `model_provider`、`model_providers`、`model_catalog_json`、`cli_auth_credentials_store`、`openai_base_url` 和 `chatgpt_base_url`。校验失败返回 `400 INVALID_CODEX_SETTINGS`，消息指出出错文件、字段或保留键，已保存的两份文件不变。[网关下发](#workspace-推理网关)
 

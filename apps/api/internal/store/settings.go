@@ -26,9 +26,12 @@ func (s *Store) Settings(ctx context.Context) (Settings, error) {
 }
 
 func (s *Store) SetAccessSettings(ctx context.Context, sshHost, agentAddress string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO meta(key,value) VALUES('setting.ssh_host',?),('setting.agent_public_address',?)
- ON CONFLICT (key) DO UPDATE SET value=excluded.value`, sshHost, agentAddress)
-	return err
+	return s.PatchAccessSettings(ctx, &sshHost, &agentAddress)
+}
+
+// PatchAccessSettings updates only the supplied addresses. An empty string clears an address.
+func (s *Store) PatchAccessSettings(ctx context.Context, sshHost, agentAddress *string) error {
+	return s.patchSettingsPair(ctx, "setting.ssh_host", sshHost, "setting.agent_public_address", agentAddress)
 }
 
 func (s *Store) SetWorkspaceImage(ctx context.Context, image string) error {
@@ -52,8 +55,18 @@ func (s *Store) CodexSettings(ctx context.Context) (CodexSettings, error) {
 }
 
 func (s *Store) SetCodexSettings(ctx context.Context, settings CodexSettings) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO meta(key,value) VALUES('setting.codex_config_toml',?),('setting.codex_agents_md',?)
- ON CONFLICT (key) DO UPDATE SET value=excluded.value`, settings.ConfigTOML, settings.AgentsMD)
+	return s.PatchCodexSettings(ctx, &settings.ConfigTOML, &settings.AgentsMD)
+}
+
+// PatchCodexSettings atomically updates only the supplied startup files.
+func (s *Store) PatchCodexSettings(ctx context.Context, configTOML, agentsMD *string) error {
+	return s.patchSettingsPair(ctx, "setting.codex_config_toml", configTOML, "setting.codex_agents_md", agentsMD)
+}
+
+func (s *Store) patchSettingsPair(ctx context.Context, firstKey string, first *string, secondKey string, second *string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO meta(key,value)
+ SELECT column1,column2 FROM (VALUES (?,?),(?,?)) WHERE column2 IS NOT NULL
+ ON CONFLICT (key) DO UPDATE SET value=excluded.value`, firstKey, first, secondKey, second)
 	return err
 }
 

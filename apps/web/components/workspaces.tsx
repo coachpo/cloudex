@@ -9,7 +9,7 @@ import { Operations } from "@/components/operations";
 import { Empty, Loading, Meter, NewWorkspace, Notice, PageHeader, Status } from "@/components/shared";
 import { hostName, statusName, type Translate } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
-import { api, active, canPlaceOnHost, hostListQuery, hostPath, hostReady, settingsQuery, stamp, workspaceState, wsPath,
+import { api, canPlaceOnHost, hostListQuery, hostPath, hostReady, settingsQuery, stamp, workspaceState, wsPath,
   type Workspace, type Operation } from "@/lib/api";
 
 function repositoryLabel(url: string, t: Translate) {
@@ -29,6 +29,8 @@ export function Workspaces({ initialHostID }: { initialHostID: string }) {
   const [term, setTerm] = useState("");
   const ws = useQuery({ queryKey:["workspaces"], queryFn: () => api<Workspace[]>("/workspaces"), refetchInterval: 2500 });
   const ops = useQuery({ queryKey:["operations"], queryFn: () => api<Operation[]>("/operations"), refetchInterval: 2500 });
+  const operationSummary = useQuery({ queryKey:["operations",{scope:"summary"}],
+    queryFn: ({signal}) => api<{in_flight: number}>("/operations/summary", {signal}), refetchInterval: 2500 });
   const hosts = useQuery(hostListQuery);
   const settings = useQuery(settingsQuery);
   const byHostID = new Map(hosts.data?.map(h => [h.id, h]));
@@ -58,14 +60,14 @@ export function Workspaces({ initialHostID }: { initialHostID: string }) {
       <div className="stat"><span className="stat-label"><Boxes aria-hidden="true"/>{t("totalWorkspaces")}</span>
         <span className="stat-value">{number(ws.data?.length)}</span></div>
       <div className="stat"><span className="stat-label"><Activity aria-hidden="true"/>{t("operationsInFlight")}</span>
-        <span className="stat-value">{number(ops.data?.filter(o => active(o.status)).length)}</span></div>
+        <span className="stat-value">{number(operationSummary.isError ? undefined : operationSummary.data?.in_flight)}</span></div>
     </section>
     <div className="two-up">
       <section className="panel" aria-labelledby="fleet">
         <div className="section-head">
           <h2 id="fleet">{t("workspaceFleet")}</h2>
           <Button type="button" variant="ghost" size="icon-sm" aria-label={t("refreshWorkspaces")} title={t("refreshWorkspaces")}
-            disabled={ws.isFetching} onClick={() => {ws.refetch();ops.refetch();hosts.refetch();}}><RefreshCw/></Button>
+            disabled={ws.isFetching} onClick={() => {ws.refetch();ops.refetch();operationSummary.refetch();hosts.refetch();}}><RefreshCw/></Button>
         </div>
         <div className="toolbar">
           <div className="segmented" role="group" aria-label={t("filterByState")}>

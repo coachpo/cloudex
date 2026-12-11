@@ -52,6 +52,66 @@ func TestConsoleSettingsDefaultsSaveAndClear(t *testing.T) {
 	assertSettings("", "")
 }
 
+func TestSettingsPatchPreservesConcurrentEdits(t *testing.T) {
+	for _, tc := range []struct {
+		path, firstKey, secondKey, firstRead, secondRead, first, second, invalid, invalidCode string
+	}{
+		{"/settings/access", "ssh_host", "agent_public_address", "ssh_host", "agent_public_address",
+			"ssh.example.test", "agent.example.test:8443", "no-port.example.test", "INVALID_AGENT_PUBLIC_ADDRESS"},
+		{"/settings/codex", "agents_md", "config_toml", "codex_agents_md", "codex_config_toml",
+			"# Local instructions\n", "model_context_window = 65536\n", "model_provider = 'reserved'\n", "INVALID_CODEX_SETTINGS"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			a := newTestAPI(t, &control.Control{Store: newDB(t)})
+			a.call(http.MethodPatch, tc.path, map[string]string{tc.firstKey: tc.first}, http.StatusUnauthorized, nil)
+			a.login()
+
+			// Both clients start with the same settings, without seeing each other's writes.
+			var before map[string]string
+			a.call(http.MethodGet, "/settings", nil, http.StatusOK, &before)
+			if before[tc.firstRead] != "" || before[tc.secondRead] != "" {
+				t.Fatal("patch fixture must start with empty settings")
+			}
+			t.Run("disjoint simultaneous writes", func(t *testing.T) {
+				for key, value := range map[string]string{tc.firstKey: tc.first, tc.secondKey: tc.second} {
+					t.Run(key, func(t *testing.T) {
+						t.Parallel()
+						a := a
+						a.t = t
+						edits := map[string]string{key: value}
+						var saved map[string]string
+						a.call(http.MethodPatch, tc.path, edits, http.StatusOK, &saved)
+						if !maps.Equal(saved, edits) {
+							t.Fatalf("PATCH response = %#v; want %#v", saved, edits)
+						}
+					})
+				}
+			})
+			assertSettings := func(first, second string) {
+				t.Helper()
+				var latest map[string]string
+				a.call(http.MethodGet, "/settings", nil, http.StatusOK, &latest)
+				if gotFirst, gotSecond := latest[tc.firstRead], latest[tc.secondRead]; gotFirst != first || gotSecond != second {
+					t.Fatalf("settings = (%q, %q); want (%q, %q)", gotFirst, gotSecond, first, second)
+				}
+			}
+			assertSettings(tc.first, tc.second)
+
+			invalidFieldCode := "INVALID_REQUEST"
+			if tc.path == "/settings/codex" {
+				invalidFieldCode = "INVALID_CODEX_SETTINGS"
+			}
+			a.expectProblem(http.MethodPatch, tc.path, map[string]any{}, http.StatusBadRequest, invalidFieldCode)
+			a.expectProblem(http.MethodPatch, tc.path, map[string]any{tc.firstKey: nil, tc.secondKey: ""}, http.StatusBadRequest, invalidFieldCode)
+			a.expectProblem(http.MethodPatch, tc.path, map[string]string{tc.firstKey: "", tc.secondKey: tc.invalid}, http.StatusBadRequest, tc.invalidCode)
+			assertSettings(tc.first, tc.second)
+
+			a.call(http.MethodPatch, tc.path, map[string]string{tc.firstKey: ""}, http.StatusOK, nil)
+			assertSettings("", tc.second)
+		})
+	}
+}
+
 func TestCodexSettingsSaveValidateAndClear(t *testing.T) {
 	a := newTestAPI(t, &control.Control{Store: newDB(t)})
 	const path = "/settings/codex"

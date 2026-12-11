@@ -18,6 +18,7 @@ async page => {
   const unverifiedStart = "verify started container: SSH was not ready";
   const stoppedOutsideControl = "Container stopped outside the control plane.";
   const sshFailure = "The workspace SSH daemon is not responding.";
+  const rebuildKeys = [];
   const operation = (id, type, status, error = "") => ({
     id, workspace_id: workspace.id, type, status, error, target_generation: 2,
     attempts: status === "queued" ? 0 : 1, created_at: timestamp, finished_at: status === "queued" ? null : timestamp,
@@ -26,6 +27,7 @@ async page => {
   let next;
   let accessState;
   let accessError;
+  let malformedRebuild;
   const accept = (id, type) => { next = operation(id, type, "queued"); };
   const finish = (status, error) => { history[0] = operation(history[0].id, history[0].type, status, error); };
 
@@ -53,6 +55,13 @@ async page => {
       if (current) return data(current);
     }
     if (request.method() === "POST" && ["start", "stop", "rebuild", "reset"].some(kind => endpoint === path + "/" + kind)) {
+      if (endpoint === path + "/rebuild" && (malformedRebuild || rebuildKeys.length === 1)) {
+        rebuildKeys.push(request.headers()["idempotency-key"]);
+        if (malformedRebuild) {
+          malformedRebuild = false;
+          return data({}, 202);
+        }
+      }
       if (!next) return route.fulfill({ status: 409, json: { error: { code: "FIXTURE_REJECTED", message: rejected } } });
       if (endpoint !== path + "/" + next.type) throw new Error(`Unexpected operation endpoint: ${endpoint}`);
       history = [next, ...history];
@@ -101,6 +110,19 @@ async page => {
 
     const access = path + "/access";
     await page.goto(origin + access);
+    malformedRebuild = true;
+    await submit("Rebuild");
+    const invalidReceipt = alert("The control plane did not return a response.");
+    await invalidReceipt.waitFor({ timeout: 5000 });
+    accept("recovered-rebuild", "rebuild");
+    await invalidReceipt.getByRole("button", { name: "Retry", exact: true }).click();
+    await queued.waitFor();
+    if (rebuildKeys.length !== 2 || !rebuildKeys[0] || rebuildKeys[0] !== rebuildKeys[1]) {
+      throw new Error("Retrying an incomplete operation receipt did not reuse the original idempotency key");
+    }
+    finish("succeeded");
+    await queued.waitFor({ state: "hidden" });
+
     await submit("Rebuild");
     await alert(rejected).waitFor();
     accept("rebuild", "rebuild");

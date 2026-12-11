@@ -102,6 +102,10 @@ func (s *Store) Operations(ctx context.Context, id string) ([]Operation, error) 
 	rows, err := s.db.QueryContext(ctx, "SELECT "+operationFields+" FROM operations WHERE (?='' OR workspace_id=?) ORDER BY created_at DESC LIMIT 100", id, id)
 	return collect(rows, err, scanOp)
 }
+func (s *Store) InFlightOperationCount(ctx context.Context) (count int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM operations WHERE status IN ('queued','running')`).Scan(&count)
+	return
+}
 func (s *Store) HostOperations(ctx context.Context, id string) ([]Operation, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+operationFields+" FROM operations WHERE host_id=? ORDER BY created_at DESC LIMIT 100", id)
 	return collect(rows, err, scanOp)

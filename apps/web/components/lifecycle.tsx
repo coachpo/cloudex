@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Notice } from "./shared";
-import { change, idempotencyKey, mutationOutcomeUnknown, repositoryCredentialKey, workspaceState, wsPath,
+import { idempotencyKey, mutationOutcomeUnknown, repositoryCredentialKey, submitWorkspaceOperation, workspaceState, wsPath,
   type Accepted, type Workspace } from "@/lib/api";
 import { grantBindingQuery, grantsQuery } from "@/lib/grants";
 
@@ -41,7 +41,8 @@ export function Lifecycle({workspace, busy, failure: latestFailure, onSubmit, on
   const [purge,setPurge] = useState(false);
   const mutation = useMutation({
     mutationFn: ({kind, body, key}: LifecycleRequest) =>
-      change<Accepted>(wsPath(body.confirm) + (kind === "delete" ? "" : "/" + kind), kind === "delete" ? "DELETE" : "POST", body, key),
+      submitWorkspaceOperation(wsPath(body.confirm) + (kind === "delete" ? "" : "/" + kind),
+        kind === "delete" ? "DELETE" : "POST", body, key, body.confirm),
     onSuccess: (result, {kind, key}) => {
       client.invalidateQueries({queryKey:["workspaces"]});
       client.invalidateQueries({queryKey:["operations"]});

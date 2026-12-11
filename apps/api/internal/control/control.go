@@ -335,9 +335,12 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 	if e != nil {
 		return "", nil, e
 	}
-	state := "stopped"
-	if ci.State == "running" {
+	var state string
+	switch ci.State {
+	case "running":
 		state = "running"
+	case "created", "exited":
+		state = "stopped"
 	}
 	if state != w.Desired {
 		return "", nil, fmt.Errorf("container is %s; expected %s", ci.State, w.Desired)

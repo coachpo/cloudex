@@ -4,7 +4,7 @@ import { useT } from "@/components/i18n-provider";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
-import { accountMutationKey, APIError, api, change, hostImageReady, hostListQuery, hostPath, readSettings, replaceSession, saveSetting, sessionQuery,
+import { accountMutationKey, APIError, api, change, hostImageReady, hostListQuery, hostPath, replaceSession, saveSetting, sessionQuery,
   settingsQuery, templatesQuery, workspaceImageDraft, publicKeyLines, type Session, type Settings } from "@/lib/api";
 import { hostName } from "@/lib/i18n";
 import { Loading, Notice, PageHeader, Status } from "@/components/shared";
@@ -167,24 +167,30 @@ function AccessSettings({ settings, observedAt, unavailable }: SettingsObservati
   };
   const changed = addresses.ssh_host !== settings.ssh_host || addresses.agent_public_address !== settings.agent_public_address;
   const write = useMutation({
-    mutationFn: async (edits: Partial<AccessAddresses>) => {
-      // The PUT requires both fields, including any field edited only in another tab.
-      const current = edits.ssh_host === undefined || edits.agent_public_address === undefined
-        ? await readSettings() : settings;
-      const submitted = {
-        ssh_host: edits.ssh_host ?? current.ssh_host,
-        agent_public_address: edits.agent_public_address ?? current.agent_public_address,
-      };
-      const acknowledged = await saveSetting(client, settingsKey, () => change("/settings/access", "PUT", submitted));
+    mutationFn: async (submitted: Partial<AccessAddresses>) => {
+      const acknowledged = await saveSetting(client, settingsKey, () => change("/settings/access", "PATCH", submitted));
       return { acknowledged, submitted };
     },
     onSuccess: ({ acknowledged }) => { if (acknowledged) setDraft(undefined); },
   });
   const { reset } = write;
   const submitted = write.data?.submitted;
-  const confirmed = !unavailable && observedAt >= write.submittedAt &&
-    submitted?.ssh_host === settings.ssh_host && submitted.agent_public_address === settings.agent_public_address;
+  const confirmed = !unavailable && observedAt >= write.submittedAt && submitted &&
+    (submitted.ssh_host === undefined || submitted.ssh_host === settings.ssh_host) &&
+    (submitted.agent_public_address === undefined || submitted.agent_public_address === settings.agent_public_address);
   const unconfirmed = write.data?.acknowledged === false;
+  useEffect(() => {
+    setDraft(current => {
+      if (!current) return current;
+      const sshSaved = current.ssh_host === settings.ssh_host;
+      const agentSaved = current.agent_public_address === settings.agent_public_address;
+      if (!sshSaved && !agentSaved) return current;
+      return {
+        ssh_host: sshSaved ? undefined : current.ssh_host,
+        agent_public_address: agentSaved ? undefined : current.agent_public_address,
+      };
+    });
+  }, [settings.ssh_host, settings.agent_public_address]);
   useEffect(() => {
     if (unconfirmed && confirmed) {
       setDraft(undefined);
@@ -197,9 +203,12 @@ function AccessSettings({ settings, observedAt, unavailable }: SettingsObservati
   }
   return <section className="panel" id="access-addresses" aria-labelledby="access-addresses-heading">
     <div className="section-head"><h2 id="access-addresses-heading">{t("accessAddresses")}</h2></div>
-    <form className="form" onSubmit={e => {
+    <form className="form" method="post" aria-labelledby="access-addresses-heading" onSubmit={e => {
       e.preventDefault();
-      if (draft && changed && !write.isPending && !unavailable) write.mutate(draft);
+      if (changed && !write.isPending && !unavailable) write.mutate({
+        ssh_host: addresses.ssh_host === settings.ssh_host ? undefined : addresses.ssh_host,
+        agent_public_address: addresses.agent_public_address === settings.agent_public_address ? undefined : addresses.agent_public_address,
+      });
     }}>
       <FieldGroup className="form-split">
         <Field className="fields" data-disabled={write.isPending}>
@@ -282,22 +291,20 @@ function CodexSettings({ settings, observedAt, unavailable }: SettingsObservatio
   const files = { ...settings, ...draft };
   const write = useMutation({
     mutationFn: async (edits: Partial<CodexFiles>) => {
-      // Keep a file edited in another tab when this form has no draft for it.
-      const current = edits.codex_agents_md === undefined || edits.codex_config_toml === undefined
-        ? await readSettings() : settings;
       const submitted = {
-        agents_md: edits.codex_agents_md ?? current.codex_agents_md,
-        config_toml: edits.codex_config_toml ?? current.codex_config_toml,
+        agents_md: edits.codex_agents_md,
+        config_toml: edits.codex_config_toml,
       };
-      const acknowledged = await saveSetting(client, settingsKey, () => change("/settings/codex", "PUT", submitted));
+      const acknowledged = await saveSetting(client, settingsKey, () => change("/settings/codex", "PATCH", submitted));
       return { acknowledged, submitted };
     },
     onSuccess: ({ acknowledged }) => { if (acknowledged) setDraft({}); },
   });
   const { reset } = write;
   const submitted = write.data?.submitted;
-  const confirmed = !unavailable && observedAt >= write.submittedAt &&
-    submitted?.agents_md === settings.codex_agents_md && submitted.config_toml === settings.codex_config_toml;
+  const confirmed = !unavailable && observedAt >= write.submittedAt && submitted &&
+    (submitted.agents_md === undefined || submitted.agents_md === settings.codex_agents_md) &&
+    (submitted.config_toml === undefined || submitted.config_toml === settings.codex_config_toml);
   const unconfirmed = write.data?.acknowledged === false;
   useEffect(() => {
     setDraft(current => {
@@ -324,7 +331,13 @@ function CodexSettings({ settings, observedAt, unavailable }: SettingsObservatio
       <p id="codex-settings-hint">{t("codexSettingsHint")}</p>
     </div></div>
     <form className="form" method="post" aria-labelledby="codex-heading" aria-describedby="codex-settings-hint"
-      onSubmit={e => { e.preventDefault(); if (canSave) write.mutate(draft); }}>
+      onSubmit={e => {
+        e.preventDefault();
+        if (canSave) write.mutate({
+          codex_agents_md: files.codex_agents_md === settings.codex_agents_md ? undefined : files.codex_agents_md,
+          codex_config_toml: files.codex_config_toml === settings.codex_config_toml ? undefined : files.codex_config_toml,
+        });
+      }}>
       <FieldGroup className="halves">
         {fields.map(({ key, name, label }) => <Field key={key} data-disabled={write.isPending}>
           <FieldLabel htmlFor={key}>{label}</FieldLabel>

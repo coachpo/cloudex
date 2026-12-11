@@ -259,6 +259,59 @@ func TestStopDoesNotAdoptAnUnrecordedContainer(t *testing.T) {
 	}
 }
 
+func TestLifecycleRequiresConfirmedStoppedState(t *testing.T) {
+	for _, tc := range []struct {
+		kind, state string
+		success     bool
+	}{
+		{kind: "stop", state: "created", success: true},
+		{kind: "stop", state: "exited", success: true},
+		{kind: "stop", state: "paused"},
+		{kind: "stop", state: "restarting"},
+		{kind: "stop", state: "dead"},
+		{kind: "create", state: "exited", success: true},
+		{kind: "create", state: "restarting"},
+	} {
+		t.Run(tc.kind+"/"+tc.state, func(t *testing.T) {
+			ctx := t.Context()
+			db, w, ci := seedRecoveryWorkspace(t, "running", nil)
+			engine := &lifecycleEngine{
+				containers: map[int]*runtime.Container{1: &ci},
+				stop: func(c *runtime.Container) error {
+					c.State = tc.state
+					return nil
+				},
+			}
+			c := &Control{Store: db, Engine: engine}
+			var op store.Operation
+			if tc.kind == "stop" {
+				op = runOperation(t, c, w.ID, tc.kind, false)
+			} else {
+				w.ID, w.Name, w.Desired = store.ID(), "initially stopped", "stopped"
+				engine.containers = map[int]*runtime.Container{}
+				queued, err := db.Create(ctx, w, "", "", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !c.operation(ctx) {
+					t.Fatal("create was not processed")
+				}
+				if op, err = db.Operation(ctx, queued.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.success {
+				ws, err := db.Workspace(ctx, w.ID)
+				if err != nil || op.Status != "succeeded" || ws.Observed != "stopped" {
+					t.Fatalf("confirmed stop was not recorded: operation=%+v workspace=%+v err=%v", op, ws, err)
+				}
+			} else if op.Status != "failed" || !strings.Contains(op.Error, tc.state) {
+				t.Fatalf("Docker state %q was not rejected: operation=%+v", tc.state, op)
+			}
+		})
+	}
+}
+
 func TestLifecycleRemovesVolumesOnlyForResetAndPurge(t *testing.T) {
 	for _, tc := range []struct {
 		kind   string

@@ -510,7 +510,8 @@ func (d *Docker) Terminal(ctx context.Context, id string) (_ Terminal, outErr er
 	}
 	r, e := d.cli.ExecAttach(ctx, p.ID, client.ExecAttachOptions{TTY: true, ConsoleSize: size})
 	if e != nil {
-		d.endTerminal(ctx, id, session)
+		// Docker may have started the shell before the attach was cancelled.
+		d.endTerminal(context.WithoutCancel(ctx), id, session)
 		return nil, e
 	}
 	// Docker can keep an exec PTY alive after the client socket is gone.

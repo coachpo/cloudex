@@ -12,7 +12,7 @@ async page => {
     images: [], running_containers: 0, total_containers: 0, allocatable: resources, reserved: resources, available: resources };
   const keys = [];
   const cancellations = [];
-  let state = "retained";
+  let state = "empty";
   let canCancel = false;
   let operationID;
 
@@ -26,7 +26,7 @@ async page => {
     if (path === "/settings") return data({ workspace_image: "workspace:fixture", ssh_host: "", ssh_bind: "",
       agent_public_address: "", codex_config_toml: "", codex_agents_md: "" });
     if (path === "/hosts/local" || path === "/hosts/local/capacity") return data(host);
-    if (path === inventory) return data(state === "removed" ? [] : [state === "retained" ? workspace : {
+    if (path === inventory) return data(state === "empty" ? [] : [state === "retained" ? workspace : {
       ...workspace, cleanup_operation_id: operationID, cleanup_status: state, cleanup_can_cancel: canCancel,
       ...(state === "failed" ? { cleanup_error: "The project volume is in use." } : {}),
     }]);
@@ -57,8 +57,15 @@ async page => {
   });
 
   try {
+    const initialInventory = page.waitForResponse(response => response.url() === base + inventory && response.request().method() === "GET");
     await page.goto(origin + "/hosts/local");
     const section = page.getByRole("region", { name: "Retained workspace volumes" });
+    const { data: initialRows } = await (await initialInventory).json();
+    if (initialRows.length || await section.count()) throw new Error("An empty inventory should not be rendered");
+    // A queued Workspace deletion can finish while this page is already open.
+    state = "retained";
+    await section.getByText("Archived repo", { exact: true }).waitFor({ timeout: 8000 });
+
     const trigger = section.getByRole("button", { name: "Purge volumes for Archived repo?" });
     const cancelCleanup = section.getByRole("button", { name: "Cancel cleanup for Archived repo" });
     const dialog = page.getByRole("alertdialog");
@@ -102,7 +109,7 @@ async page => {
     await confirm.click();
     await section.getByText("Queued", { exact: true }).waitFor();
     if (keys.length !== 4 || keys[3] === keys[2]) throw new Error("Purge replayed a cancelled cleanup");
-    state = "removed";
+    state = "empty";
     await section.getByRole("status").filter({ hasText: "Volumes for Archived repo were purged." }).waitFor();
     if (await trigger.count()) throw new Error("Completed cleanup still showed the archived workspace");
   } finally {

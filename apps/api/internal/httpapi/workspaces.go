@@ -304,6 +304,10 @@ func (s *Server) operations(w http.ResponseWriter, r *http.Request) {
 	v, e := s.Store.Operations(r.Context(), workspaceID(r))
 	send(w, r, v, e)
 }
+func (s *Server) operationSummary(w http.ResponseWriter, r *http.Request) {
+	count, err := s.Store.InFlightOperationCount(r.Context())
+	send(w, r, map[string]int{"in_flight": count}, err)
+}
 func (s *Server) getOperation(w http.ResponseWriter, r *http.Request) {
 	v, e := s.Store.Operation(r.Context(), chi.URLParam(r, "operation"))
 	send(w, r, v, e)

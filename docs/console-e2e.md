@@ -35,10 +35,14 @@
 | [Start / Stop 失败反馈](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Workspace Access 页分别发起 Start 和 Stop，模拟返回 `202` 后操作失败，Workspace 保持原状态，同时返回无关的同类失败。分别重试并模拟成功。在 Terminal 页另模拟无法确认 Start 结果，先让操作和 Workspace 报告相同原因，再让 Workspace 报告不同的观测结果。 | Access 页显示本次失败的原因，Start 失败仍为 `Stopped`，Stop 失败仍为 `Running`。无关错误不出现，重试清除旧提示。Terminal 页不重复显示同一原因，操作失败与之后不同的观测原因分别可见。 |
 | [Access 的 Start 同因去重](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Access 发起 Start。收到回执后，分别让操作失败和 Workspace/SSH 同因错误先到。保持旧接入响应时改变 Workspace 原因，再让接入报告另一个原因。另让接入请求本身返回带原 Start 文案的 `409`，使用 Retry 后恢复，并保留旧操作记录重载页面。 | 相同原因只显示一次；若操作列表仍显示排队，则不提前提示 Start 失败。接入状态和 Retry 保留，不同的 Workspace 和 SSH 原因分别可见。独立的 `409` 即使同文案仍在 SSH 区域显示。暂停正常轮询后，去重状态与 `409` 状态下的 Retry 均触发接入查询；成功响应清除 `409`。历史 Start 不影响重载后的 SSH 提示。 |
 | [Access Retry 保持焦点](../apps/web/tests/lifecycle-feedback.browser.js) | 保持 Workspace 失败原因和同因的 Access `200` 状态。聚焦 Retry 后连续按两次 Enter，不重新聚焦；两次响应依次为同文案的独立 `409` 和原来的 `200 unavailable`。 | 两次均发出接入 GET，响应后焦点均留在 Retry。`409` 时独立错误单列；恢复后只显示一次同因，SSH 状态仍为 `Unavailable`。 |
+| [不完整的操作回执](../apps/web/tests/console.browser.js) · [生命周期重试](../apps/web/tests/lifecycle-feedback.browser.js) | 创建 Workspace 时先断开响应，再对重试返回缺少操作字段的 `202`，第三次返回有效回执。在 Access 页发起 Rebuild，先返回同样不完整的回执，再从错误提示重试。 | 创建表单留在原页并显示错误，只在收到有效回执后打开对应 Workspace 的 Access 页。Rebuild 也显示错误，重试收到有效回执后显示排队状态。各自的重试始终使用原请求的幂等键。 |
+| [两个标签页编辑设置](../apps/web/tests/console.browser.js) | 在设置页编辑两项接入地址。模拟另一标签页依次把 SSH 主机名保存为本页草稿值、再保存为另一新值；在本页保存其余改动。对 Codex 配置和全局指令分别验证只修改其中一项的提交。 | SSH 主机名跟随服务端，Agent 地址未保存的编辑保留。写入请求只带用户修改的字段；在提交时交错保存其他字段也不会被覆盖。 |
+| [在途操作总数](../apps/web/tests/operations-summary.browser.js) | 工作区列表的最近操作不包含仍在排队或运行的旧操作；总数响应包含它们。令总数请求暂时失败，再恢复并让旧操作结束。 | 在途总数计入较早的操作，请求失败时显示未知，恢复后刷新为 0。最近操作列表仍有独立的条数上限。 |
 | [排队和 SSH 直连 Host 降级时保留终端](../apps/web/tests/console.browser.js) | 向已连接的模拟 Shell 写入变量，排队 Rebuild，然后将 Host 盘点状态改为 `degraded`。从终端按 Shift+Tab、Enter，再输入字符。取消排队后读回变量。另验证实际断开、容器换代、派发后重新排队及 Host 禁用。 | 原 WebSocket 在排队和降级时均可收发，取消后返回同一 Shell 中的变量。Shift+Tab 仍到达 Reconnect，Enter 不发新请求。实际断开显示 Disconnected，容器换代建立新连接，已派发的操作或 Host 禁用会关闭终端。 |
 | [加载终端时重新核对 Host 状态](../apps/web/tests/console.browser.js) | 暂挂首次连接的 xterm 脚本。将 Host 盘点状态改为 `degraded`，随后放行脚本，再恢复 Host 就绪。 | 脚本加载后仍没有创建 WebSocket。Host 恢复就绪时只建立一次连接。 |
 | [终端首次活动查询失败](../apps/web/tests/console.browser.js) | Workspace 与 Host 均就绪，首次读取 Workspace 操作列表时返回错误。点击 Terminal 中的 Retry 后放行成功响应。 | Terminal 显示请求错误而不是继续显示加载中；查询未成功前不创建 WebSocket，恢复后只建立一条可交互连接。 |
 | [Host 删除回执丢失](../apps/web/tests/host-removal.browser.js) | 在 Host 详情确认删除，丢弃 DELETE 回执。分别让后续详情读取返回 `404`、返回原登记，或持续失败。 | `404` 时显示已移除，Hosts 列表和 Workspace 放置选项均移除该 Host。查到原登记时允许重试。读取失败时显示结果待确认，重新检查仅发读取请求。 |
+| [空保留卷清单刷新](../apps/web/tests/retained-volumes.browser.js) | 在 Host 详情页先返回空清单，等页面保持打开后，模拟排队的 Workspace 删除完成并产生保留卷。 | 空清单不显示区块；产生保留卷后，不刷新或切换页面即可看到新记录。 |
 | [保留卷清理](../apps/web/tests/retained-volumes.browser.js) | 在 320px 视口打开离线 Host 的零预留清单，取消一次清理确认。模拟请求回执丢失，分别让后续 GET 返回原记录和新操作，再让已登记的操作失败。 | 零预留项仍显示且页面无水平溢出。取消后焦点回触发按钮。结果未确认时，同一次请求使用原幂等键。读到操作失败后，再确认会发出新的请求，成功后清单项移除。 |
 | [取消保留卷清理](../apps/web/tests/retained-volumes.browser.js) | 取消离线 Host 上尚未派发的清理，依次模拟派发抢先并重新排队、丢失取消回执且结果待确认、丢失取消回执但清单已显示取消。 | 只提交清单中的操作 ID。派发后撤下取消入口。读取结果未确认时允许重试，确认已取消后清除提示、保留卷行和预留，键盘焦点回到清理按钮。再次清理使用新的幂等键。 |
 | [Codex 授权保存失败](../apps/web/tests/grants.browser.js) | 到达授权确认页，令保存返回带具体错误的 `409`。暂挂随后的状态查询，再以 `404` 结束查询。 | 暂挂期间立即显示原错误，允许取消，保存按钮停用。收到 `404` 后撤下保存按钮，原错误仍可见。 |
@@ -47,6 +51,10 @@
 | [Codex 网关接入检查](../apps/web/tests/grants.browser.js) | 在 Access 页查看已安装的凭据，执行检查，先返回 `tls_failed`，再重试并返回 `reachable`。从本区打开授权设置。 | 打开页面不触发网关检查。每次手动检查只发出一个请求，依次显示 TLS 排查提示与鉴权成功。授权链接打开同一 Workspace 的绑定设置。 |
 
 ## 当前验收记录
+
+2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在 Chromium 158.0.8127.18 和本地 Next.js 生产构建上通过 `console.browser.js`、`operations-summary.browser.js`、`retained-volumes.browser.js` 和 `host-removal.browser.js`。设置请求保留交错写入的另一字段；在途计数独立于最近列表，请求错误显示未知，恢复后归零；保留卷空清单不刷新页面也能显示后来产生的记录。
+
+2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在 Chromium 157.0.8103.15 和本地 Next.js 生产构建上通过 `console.browser.js`、`lifecycle-feedback.browser.js`、`retained-volumes.browser.js`。模拟回执断开与不完整的 `202` 时，创建与 Rebuild 重试保持各自的原幂等键；创建只在收到有效回执后跳转。模拟另一标签页更新设置时，本页保留未保存的 Agent 地址，并提交最新的 SSH 主机名。
 
 2026-12-11，基于 `cbdabfbf035272ff42273b8aa5f18a2af1ca0bb4` 的未提交工作区，在 Chromium 157.0.8103.15 和本地 Next.js 生产构建上通过 `lifecycle-feedback.browser.js`。同因 `200 → 409 → 200` 往返中，连续按 Enter 都发出接入 GET，两次响应后焦点均留在 Retry。既有 Start/Stop 去重与重载用例仍通过。
 

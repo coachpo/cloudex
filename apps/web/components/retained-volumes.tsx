@@ -3,8 +3,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { useT } from "@/components/i18n-provider";
-import { active, api, APIError, byteSize, change, hostPath, idempotencyKey, mutationOutcomeUnknown,
-  noResponseMessage, stamp, type Accepted, type Operation } from "@/lib/api";
+import { active, api, APIError, byteSize, change, hostPath, hostQuery, idempotencyKey, mutationOutcomeUnknown,
+  noResponseMessage, stamp, submitWorkspaceOperation, type Operation } from "@/lib/api";
 import { Notice, Status } from "./shared";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "./ui/alert-dialog";
@@ -39,7 +39,8 @@ export function RetainedVolumes({ hostID }: { hostID: string }) {
       if (!Array.isArray(rows)) throw new APIError(200, noResponseMessage);
       return rows;
     },
-    refetchInterval: query => query.state.data?.some(row => active(row.cleanup_status)) ? 2500 : false,
+    // A Workspace deletion can add retained volumes even when the list is empty.
+    refetchInterval: query => query.state.data?.some(row => active(row.cleanup_status)) ? 2500 : hostQuery(hostID).refetchInterval,
   });
   const purge = useMutation({
     mutationFn: async (row: RetainedVolume) => {
@@ -48,10 +49,7 @@ export function RetainedVolumes({ hostID }: { hostID: string }) {
       const key = previous && previous.previousCleanup === row.cleanup_operation_id ? previous.key : idempotencyKey();
       requestKeys.current.set(id, { key, previousCleanup: row.cleanup_operation_id });
       try {
-        const receipt = await change<Accepted>(path + "/" + encodeURIComponent(id) + "/purge", "POST", { confirm: id }, key);
-        if (receipt?.workspace_id !== id || !receipt.operation_id || typeof receipt.status !== "string") {
-          throw new APIError(202, noResponseMessage);
-        }
+        const receipt = await submitWorkspaceOperation(path + "/" + encodeURIComponent(id) + "/purge", "POST", { confirm: id }, key, id);
         requestKeys.current.delete(id);
         return receipt;
       } catch (error) {

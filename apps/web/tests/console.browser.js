@@ -82,6 +82,7 @@ async page => {
   let failOperations = false;
   let failWorkspaces = false;
   let setupPosts = 0;
+  let concurrentSettings;
   await page.route(apiPattern, route => {
     const request = route.request();
     const path = request.url().slice(base.length);
@@ -91,10 +92,19 @@ async page => {
     if (path === "/settings/ssh-keys" && request.method() === "PUT") {
       data[path] = request.postDataJSON();
     }
-    if (path === "/settings/codex" && request.method() === "PUT") {
+    if (path === "/settings/codex" && ["PUT", "PATCH"].includes(request.method())) {
       const files = request.postDataJSON();
-      data["/settings"] = { ...data["/settings"], codex_agents_md: files.agents_md, codex_config_toml: files.config_toml };
+      data["/settings"] = { ...data["/settings"], ...concurrentSettings };
+      concurrentSettings = undefined;
+      if ("agents_md" in files) data["/settings"].codex_agents_md = files.agents_md;
+      if ("config_toml" in files) data["/settings"].codex_config_toml = files.config_toml;
       return route.fulfill({ json: { data: files } });
+    }
+    if (path === "/settings/access" && ["PUT", "PATCH"].includes(request.method())) {
+      const addresses = request.postDataJSON();
+      data["/settings"] = { ...data["/settings"], ...concurrentSettings, ...addresses };
+      concurrentSettings = undefined;
+      return route.fulfill({ json: { data: addresses } });
     }
     if (path === "/workspaces/fixture/access" && failAccess) {
       return route.fulfill({ status: 409, json: { error: { code: "WORKSPACE_BUSY", message: "Access refresh fixture failure" } } });
@@ -118,6 +128,7 @@ async page => {
       const key = request.headers()["idempotency-key"];
       createAttempts.push({ key, body: request.postDataJSON() });
       if (createAttempts.length === 1) return route.abort();
+      if (createAttempts.length === 2) return route.fulfill({ status: 202, json: { data: {} } });
       if (createAttempts[0].key === key) {
         return route.fulfill({ status: 202, json: { data: { workspace_id: workspace.id, operation_id: "create", status: "queued" } } });
       }
@@ -276,12 +287,47 @@ async page => {
     data["/settings"] = { ...settingsBeforeCodex, codex_agents_md: latestAgents, ssh_host: "latest.example.test" };
     await page.locator('#settings-ssh-host[value="latest.example.test"]').waitFor();
     check(await agents.inputValue() === latestAgents, "A saved Codex draft hid a newer server value");
-    const codexWrite = page.waitForRequest(req => req.url() === base + "/settings/codex" && req.method() === "PUT");
+    // Apply the other tab's edit just before this request is committed, too late for a pre-submit GET.
+    const concurrentAgents = "# Saved while the request was in flight\n";
+    concurrentSettings = { codex_agents_md: concurrentAgents };
+    const codexWrite = page.waitForRequest(req => req.url() === base + "/settings/codex" && ["PUT", "PATCH"].includes(req.method()));
     await codex.getByRole("button", { name: "Save Codex settings" }).click();
-    const codexFiles = (await codexWrite).postDataJSON();
-    check(codexFiles.agents_md === latestAgents && codexFiles.config_toml === configDraft,
-      "Saving one Codex file overwrote the newer saved value of the other file");
+    const codexRequest = await codexWrite;
     await codex.getByRole("status").filter({ hasText: "Codex settings saved." }).waitFor();
+    check(data["/settings"].codex_agents_md === concurrentAgents && await agents.inputValue() === concurrentAgents,
+      "Saving a Codex file overwrote another tab's edit made while the request was in flight");
+    const codexFiles = codexRequest.postDataJSON();
+    check(codexRequest.method() === "PATCH" && !("agents_md" in codexFiles) && codexFiles.config_toml === configDraft,
+      "Saving Codex settings did not send only the edited file");
+    data["/settings"] = settingsBeforeCodex;
+
+    const addresses = page.getByRole("region", { name: "Access addresses", exact: true });
+    const sshHost = addresses.locator("#settings-ssh-host");
+    const agentAddress = addresses.locator("#settings-agent-address");
+    const saveAddresses = addresses.getByRole("button", { name: "Save addresses", exact: true });
+    const sshDraft = "saved.example.test";
+    const agentDraft = "local.example.test:8443";
+    const latestSSH = "newer.example.test";
+    await sshHost.fill(sshDraft);
+    await agentAddress.fill(agentDraft);
+    data["/settings"] = { ...settingsBeforeCodex, ssh_host: sshDraft, workspace_image: "workspace:converged" };
+    await page.locator('#settings-workspace-image[value="workspace:converged"]').waitFor();
+    check(await agentAddress.inputValue() === agentDraft, "Matching a saved address discarded the other address's draft");
+
+    data["/settings"] = { ...data["/settings"], ssh_host: latestSSH, workspace_image: "workspace:newer" };
+    await page.locator('#settings-workspace-image[value="workspace:newer"]').waitFor();
+    check(await sshHost.inputValue() === latestSSH, "A saved access address draft hid a newer server value");
+    const concurrentSSH = "concurrent.example.test";
+    concurrentSettings = { ssh_host: concurrentSSH };
+    const addressesWrite = page.waitForRequest(req => req.url() === base + "/settings/access" && ["PUT", "PATCH"].includes(req.method()));
+    await saveAddresses.click();
+    const addressesRequest = await addressesWrite;
+    await addresses.getByRole("status").filter({ hasText: "Addresses saved." }).waitFor();
+    check(data["/settings"].ssh_host === concurrentSSH && await sshHost.inputValue() === concurrentSSH,
+      "Saving an access address overwrote another tab's edit made while the request was in flight");
+    const submittedAddresses = addressesRequest.postDataJSON();
+    check(addressesRequest.method() === "PATCH" && !("ssh_host" in submittedAddresses) && submittedAddresses.agent_public_address === agentDraft,
+      "Saving access addresses did not send only the edited address");
     data["/settings"] = settingsBeforeCodex;
 
     await page.setViewportSize({ width: 320, height: 720 });
@@ -324,12 +370,16 @@ async page => {
     await page.locator("form").getByRole("alert").waitFor();
     await name.fill("Browser fixture");
     await create.click();
+    await page.getByRole("alert").filter({ hasText: "The control plane did not return a response." }).waitFor();
+    check(new URL(page.url()).pathname === "/workspaces/new", "An incomplete creation receipt navigated away from the form");
+    await create.click();
     await page.waitForURL(origin + "/workspaces/fixture/access", { timeout: 5000 });
-    const [first, retry] = createAttempts;
-    check(createAttempts.length === 2 && first.key && first.key === retry.key,
+    const [first] = createAttempts;
+    const sameRetryKey = !!first?.key && createAttempts.every(attempt => attempt.key === first.key);
+    check(createAttempts.length === 3 && sameRetryKey,
       "Retrying a creation with equivalent workspace names used a different idempotency key");
     check(createAttempts.every(({ body }) => body.name === "Browser fixture" && body.repository.credential.token === "test-value"),
-      "Workspace creation did not submit the normalized name and repository credential on both attempts");
+      "Workspace creation did not submit the normalized name and repository credential on every attempt");
 
     await page.getByText("Gateway ready", { exact: true }).waitFor();
     const clipboardContext = page.context();
@@ -689,7 +739,7 @@ async page => {
     await page.waitForURL(origin + "/workspaces");
     check(setupPosts === 1, "The corrected administrator setup was not submitted exactly once");
     return {
-      newWorkspace: { suggestedName, rerolledName, manualName, clearPreserved: true, sameRetryKey: first.key === retry.key, ...newWorkspaceLayout },
+      newWorkspace: { suggestedName, rerolledName, manualName, clearPreserved: true, sameRetryKey, ...newWorkspaceLayout },
       sshCopy: sshCopy.map(({ value }) => value),
       deleteConfirmationContrast: themeRatios,
     };

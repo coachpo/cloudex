@@ -10,8 +10,8 @@ import { Empty, Loading, Meter, Notice, PageHeader } from "@/components/shared";
 import { Dices, Server, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { APIError, canPlaceOnHost, change, GiB, hostListQuery, idempotencyKey, hostPlacementIssue, hostResourceFields, MiB, templatesQuery,
-  workspaceOrHostNameMaxLength, type Accepted, type Host, type HostResources } from "@/lib/api";
+import { APIError, canPlaceOnHost, GiB, hostListQuery, idempotencyKey, hostPlacementIssue, hostResourceFields, MiB, submitWorkspaceOperation,
+  templatesQuery, workspaceOrHostNameMaxLength, wsPath, type Host, type HostResources } from "@/lib/api";
 import { randomWorkspaceName } from "@/lib/workspace-name";
 
 export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
@@ -40,7 +40,7 @@ export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
   };
   const mutation = useMutation({
     gcTime: 0,
-    mutationFn: ({body,key}: {body: unknown; key: string}) => change<Accepted>("/workspaces","POST",body,key),
+    mutationFn: ({body,key}: {body: unknown; key: string}) => submitWorkspaceOperation("/workspaces","POST",body,key),
     onSettled: (_data, error) => {
       client.invalidateQueries({queryKey:hostListQuery.queryKey});
       if (error instanceof APIError && error.code === "HOST_INCOMPATIBLE") {
@@ -50,7 +50,7 @@ export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
     onSuccess: ({workspace_id}) => {
       client.invalidateQueries({queryKey:["workspaces"]});
       client.invalidateQueries({queryKey:["operations"]});
-      router.push("/workspaces/" + workspace_id + "/access");
+      router.push(wsPath(workspace_id) + "/access");
     },
   });
   const maySubmit = !!host && (eligible(host) || mutation.isError);

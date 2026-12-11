@@ -52,7 +52,9 @@ func (s *Server) Handler(web http.Handler) http.Handler {
 			r.Put("/auth/account", s.updateAccount)
 			r.Get("/settings", s.settings)
 			r.Put("/settings/access", s.setAccessSettings)
+			r.Patch("/settings/access", s.setAccessSettings)
 			r.Put("/settings/codex", s.setCodexSettings)
+			r.Patch("/settings/codex", s.setCodexSettings)
 			r.Get("/settings/ssh-keys", s.sshKeys)
 			r.Put("/settings/ssh-keys", s.setSSHKeys)
 			r.Put("/settings/workspace-image", s.setWorkspaceImage)
@@ -116,6 +118,7 @@ func (s *Server) Handler(web http.Handler) http.Handler {
 				}
 			})
 			r.Get("/operations", s.operations)
+			r.Get("/operations/summary", s.operationSummary)
 			r.Get("/operations/{operation}", s.getOperation)
 			r.Post("/operations/{operation}/cancel", s.cancelOperation)
 		})

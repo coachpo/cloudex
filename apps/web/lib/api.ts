@@ -77,6 +77,17 @@ export type Operation = {
   attempts: number; error: string; created_at: string; finished_at: string | null;
 };
 export type Accepted = { workspace_id: string; operation_id: string; status: string };
+export async function submitWorkspaceOperation(path: string, method: "POST" | "DELETE", body: unknown, key: string, workspaceID?: string) {
+  const receipt = await change<Accepted | undefined>(path, method, body, key);
+  if (typeof receipt?.workspace_id !== "string" || !receipt.workspace_id ||
+      (workspaceID !== undefined && receipt.workspace_id !== workspaceID) ||
+      typeof receipt.operation_id !== "string" || !receipt.operation_id ||
+      !["queued", "running", "succeeded", "failed", "cancelled"].includes(receipt.status)) {
+    throw new APIError(202, noResponseMessage);
+  }
+  return receipt;
+}
+
 export type HostStatus = "enrolling" | "online" | "offline" | "degraded";
 export type HostScheduling = "enabled" | "cordoned" | "disabled";
 export type HostResources = { cpu_milli: number; memory_bytes: number; disk_bytes: number };

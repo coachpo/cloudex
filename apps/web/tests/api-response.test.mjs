@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { api, APIError, noResponseMessage, readSettings, settingsQuery } from "../lib/api.ts";
+import { api, APIError, mutationOutcomeUnknown, noResponseMessage, readSettings, settingsQuery, submitWorkspaceOperation } from "../lib/api.ts";
 
 test("a non-envelope success response reports a control-plane error", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json("unexpected response"));
@@ -57,4 +57,20 @@ test("an API rejection preserves its HTTP status and problem code", async (t) =>
     code: "UNAUTHORIZED",
   });
   await assert.rejects(api("/auth/session"), APIError);
+});
+
+test("workspace operations require a complete receipt for the requested workspace", async (t) => {
+  const receipt = { workspace_id: "fixture", operation_id: "operation", status: "queued" };
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const data of [{}, { ...receipt, workspace_id: "" }, { ...receipt, workspace_id: "other" },
+    { ...receipt, operation_id: 17 }, { ...receipt, status: "unknown" }, undefined]) {
+    response = data === undefined ? new Response(null, { status: 204 }) : Response.json({ data }, { status: 202 });
+    await assert.rejects(submitWorkspaceOperation("/workspaces/fixture/rebuild", "POST", {}, "key", "fixture"),
+      error => error.message === noResponseMessage && mutationOutcomeUnknown(error));
+  }
+  response = Response.json({ data: receipt }, { status: 202 });
+  assert.deepEqual(await submitWorkspaceOperation("/workspaces/fixture/rebuild", "POST", {}, "key", "fixture"), receipt);
+  response = Response.json({ data: { ...receipt, status: "succeeded" } }, { status: 202 });
+  assert.equal((await submitWorkspaceOperation("/workspaces", "POST", {}, "key")).status, "succeeded");
 });

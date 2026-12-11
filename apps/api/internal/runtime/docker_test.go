@@ -172,6 +172,67 @@ func TestRunDistinguishesExecAttachRejectionFromLostResponse(t *testing.T) {
 	}
 }
 
+func TestTerminalCancelsRemoteShellWhenAttachContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var session atomic.Pointer[string]
+	var cancelled atomic.Bool
+	d := dockerHTTPFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1.54/containers/fixture/exec":
+			var config container.ExecCreateRequest
+			if err := json.NewDecoder(r.Body).Decode(&config); err != nil || len(config.Cmd) != 3 || config.Cmd[0] != "workspace-control" {
+				t.Errorf("unexpected ExecCreate: %v (%v)", config.Cmd, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var execID string
+			if config.Cmd[1] == "terminal" {
+				session.Store(&config.Cmd[2])
+				execID = "terminal"
+			} else if expected := session.Load(); config.Cmd[1] == "cancel" && expected != nil && config.Cmd[2] == *expected {
+				execID = "cancel"
+			} else {
+				t.Errorf("unexpected shell action: %v", config.Cmd)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": execID})
+		case "POST /v1.54/exec/terminal/start":
+			// Docker saw the start request, but the caller disconnects before
+			// receiving the upgrade. The Shell may have started on the Host.
+			cancel()
+			dropDockerResponse(t, w)
+		case "POST /v1.54/exec/cancel/start":
+			conn, rw, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("could not upgrade the cancellation exec: %v", err)
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			if err := rw.Flush(); err != nil {
+				t.Errorf("could not send the cancellation upgrade: %v", err)
+			}
+		case "GET /v1.54/exec/cancel/json":
+			cancelled.Store(true)
+			_, _ = w.Write([]byte(`{"Running":false,"ExitCode":0}`))
+		default:
+			t.Errorf("unexpected Docker request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	if terminal, err := d.Terminal(ctx, "fixture"); err == nil {
+		_ = terminal.Close()
+		t.Fatal("terminal unexpectedly opened")
+	}
+	if !cancelled.Load() {
+		t.Fatal("failed terminal attach did not complete cancellation of its Docker exec")
+	}
+}
+
 func TestStartDistinguishesLostResponseFromRejection(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
