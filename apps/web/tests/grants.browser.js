@@ -45,6 +45,7 @@ async page => {
   let binding = { workspace_id: w1.id, grant_id: a.id, binding_revision: 8, readiness: "ready" };
   let gatewayChecks = 0;
   let started, attemptNumber = 0, callbackReturned = false, confirmed = 0, revoked = 0, rotated = 0, removed = 0;
+  let firstSaveRequests = 0;
   let deviceConfirmed = 0, deviceCancelled = 0;
   let expireOnConfirm = false, conflictOnConfirm = false, confirmationUnavailable = false;
   const expiringIdentityName = "Identity awaiting an expired save";
@@ -127,6 +128,7 @@ async page => {
       return fail(route, 404, "NOT_FOUND", "The requested resource was not found.");
     }
     if (path === "/grant-authorizations/attempt-1/confirm" && request.method() === "POST") {
+      if (++firstSaveRequests === 1) return fail(route, 500, "INTERNAL", "The request could not be completed.");
       confirmed++;
       grants.push(b);
       return ok(route, b);
@@ -204,8 +206,13 @@ async page => {
     await settings.getByRole("heading", { name: "Confirm the signed-in account", exact: true }).waitFor();
     await settings.getByText(b.client_id, { exact: true }).waitFor();
     expect(started.channel === "chatgpt" && !started.grant_id && confirmed === 0, "The new authorization did not require confirmation");
-    await settings.getByRole("button", { name: "Save authorization", exact: true }).click();
+    const firstSave = settings.getByRole("button", { name: "Save authorization", exact: true });
+    await firstSave.click();
+    await settings.getByRole("alert").filter({ hasText: "The request could not be completed." }).waitFor();
+    await settings.getByText(b.client_id, { exact: true }).waitFor();
+    await firstSave.click();
     await settings.getByRole("article", { name: b.display_name }).waitFor();
+    expect(firstSaveRequests === 2 && attemptNumber === 1, "Retry opened a new sign-in attempt instead of saving the verified identity");
     expect(confirmed === 1 && a.workspaces.length === 2 && b.workspaces.length === 0, "Adding a grant changed a binding");
 
     await cardA.getByRole("button", { name: "Reauthorize", exact: true }).click();

@@ -17,7 +17,7 @@
 
 首次初始化成功即建立会话。修改账号须验证当前密码，留空新密码可保留原密码。成功后旧会话失效，调用者须接受响应中的新 Cookie。[账号操作](operations.md#管理员账号)
 
-SSH 公钥设置接受 `public_keys` 数组，替换全局列表。空数组撤销全部公钥。Workspace 的 Access 接口提供连接信息及是否配置公钥，其中 `alias` 是 SSH 配置的 [Host 名](workspace-access.md#ssh-接入信息)。在线 Host 下发失败时，返回 `SSH_KEY_SYNC_FAILED`，已保存的公钥列表仍用于 Gateway 鉴权。
+SSH 公钥设置接受 `public_keys` 数组，替换全局列表。空数组撤销全部公钥。Workspace 的 Access 接口提供连接信息及是否配置公钥，其中 `alias` 是 SSH 配置的 [Host 名](workspace-access.md#ssh-接入信息)。在线 Host 向运行中或已暂停的容器下发失败时，返回 `SSH_KEY_SYNC_FAILED`，已保存的公钥列表仍用于 Gateway 鉴权。
 
 SSH 主机名和 Agent 公开地址一起提交，空字符串清除对应设置。SSH 配置在主机名为空时使用绑定地址，新签发的注册材料使用当前 Agent 公开地址。默认工作镜像的修改立即适用于模板和新建的 Workspace。Host 的镜像就绪记录覆盖当前默认镜像和归属该 Host 的未删除 Workspace 所用镜像。完整 Docker 镜像清单另行查询。[默认工作镜像](operations.md#默认工作镜像)
 
@@ -84,8 +84,8 @@ Cordon 或禁用的 Host 也可调整磁盘预留容量和操作并发上限。[
 | `POST /grant-authorizations` | 提交 `channel`（`codex` 或 `chatgpt`）。重新授权时同时提交 `grant_id`，渠道及预期身份从现有授权确定。默认 `method: "browser"` 返回 `id` 和 `authorization_url`。仅 `codex` 可指定 `method: "device_code"`，返回 `id` 和 `device`，其中含 `verification_url` 与 `user_code`。 |
 | `GET /grant-authorizations/{id}` | 发起授权的管理员会话查询尝试进度。换码和身份校验成功后返回待确认的身份。 |
 | `POST /grant-authorizations/{id}/callback` | 发起浏览器授权的原会话可提交 `{"callback_url":"…"}`。回调地址与 `state` 必须匹配该尝试。与自动回调共享一次性 `state`。换码及身份校验成功返回 `204`，仍须查询待确认身份并确认保存。 |
-| `DELETE /grant-authorizations/{id}` | 发起会话取消未过期的设备码尝试并停止轮询。成功返回 `204`。 |
-| `POST /grant-authorizations/{id}/confirm` | 发起会话核对身份后确认。添加已有授权或为原授权误选另一身份会报错，现有授权与绑定保持原值。 |
+| `DELETE /grant-authorizations/{id}` | 发起会话取消未过期的设备码尝试并停止轮询。成功返回 `204`。正在确认保存时返回 `409 authorization_confirming`。 |
+| `POST /grant-authorizations/{id}/confirm` | 发起会话核对身份后确认。同一尝试正在保存时返回 `409 authorization_confirming`。本地保存失败且未提交时，原会话可在有效期内重试，不必重新登录上游。保存成功或身份已存在、原授权代次已变化等终态冲突会结束尝试。 |
 | `POST /grants/{id}/disconnect` | 本地撤销该授权使用权，按原渠道尝试远端撤权。回读状态区分远端确认与结果未知。 |
 | `DELETE /grants/{id}` | 删除无引用授权。有引用时返回 `409` 和受影响 Workspace。 |
 | `GET /workspaces/{id}/grant-binding` | 返回保存的授权、`binding_revision` 及实例就绪状态。响应 `ETag` 可用于更新。 |

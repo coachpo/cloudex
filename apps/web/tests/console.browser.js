@@ -77,7 +77,9 @@ async page => {
   await page.setExtraHTTPHeaders({ "accept-language": "en-US,en;q=0.9" });
   const apiPattern = base + "/**";
   const createAttempts = [];
+  const operationsError = "Workspace activity fixture failure";
   let failAccess = false;
+  let failOperations = false;
   let failWorkspaces = false;
   let setupPosts = 0;
   await page.route(apiPattern, route => {
@@ -96,6 +98,9 @@ async page => {
     }
     if (path === "/workspaces/fixture/access" && failAccess) {
       return route.fulfill({ status: 409, json: { error: { code: "WORKSPACE_BUSY", message: "Access refresh fixture failure" } } });
+    }
+    if (path === operationsPath && failOperations) {
+      return route.fulfill({ status: 409, json: { error: { code: "FIXTURE_FAILURE", message: operationsError } } });
     }
     if (path === "/operations/queued-rebuild/cancel" && request.method() === "POST") {
       const cancelled = { ...queuedRebuild, status: "cancelled" };
@@ -415,8 +420,26 @@ async page => {
     const connected = page.getByText("Connected", { exact: true });
     const terminalInput = page.getByRole("textbox", { name: "Terminal input" });
     const reconnect = page.getByRole("button", { name: "Reconnect" });
+    failOperations = true;
     await page.goto(terminalPage);
+    const activityAlert = page.getByRole("alert").filter({ hasText: operationsError });
+    await activityAlert.waitFor({ timeout: 5000 });
+    check(sockets.length === 0, "The terminal dialed before workspace activity was loaded");
+    check(await page.getByText("Loading activity…", { exact: true }).count() === 0, "The activity failure still appeared to be loading");
+    // Keep scheduled polling paused during Retry so only the user action can recover the query.
+    await page.evaluate(() => Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" }));
+    try {
+      failOperations = false;
+      await Promise.all([
+        page.waitForResponse(response => response.url() === base + operationsPath && response.status() === 200, { timeout: 5000 }),
+        activityAlert.getByRole("button", { name: "Retry", exact: true }).press("Enter"),
+      ]);
+    } finally {
+      await page.evaluate(() => Reflect.deleteProperty(document, "visibilityState"));
+    }
     await connected.waitFor();
+    await activityAlert.waitFor({ state: "hidden" });
+    check(sockets.length === 1, "Retry did not open exactly one terminal connection");
     await terminalInput.focus();
     await page.keyboard.press("Shift+Tab");
     check(await focused(reconnect), "Shift+Tab skipped the control immediately before the terminal");
@@ -425,6 +448,13 @@ async page => {
     const terminalRows = page.locator(".xterm-rows");
     await terminalInput.press("s");
     await terminalRows.getByText("shell echoed s", { exact: true }).waitFor();
+    const failedRefresh = page.waitForResponse(response => response.url() === base + operationsPath && response.status() === 409);
+    failOperations = true;
+    await (await failedRefresh).finished();
+    await terminalInput.press("r");
+    await terminalRows.getByText("shell echoed r", { exact: true }).waitFor();
+    check(sockets.length === 1 && await connected.isVisible(), "A failed refresh interrupted the active terminal");
+    failOperations = false;
     data[operationsPath] = [queuedRebuild, ...operations];
     const queued = page.getByText(/Lifecycle operation: Rebuild · Queued/);
     await queued.waitFor();

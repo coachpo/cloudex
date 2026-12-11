@@ -4,16 +4,19 @@ import { Translation, useT } from "@/components/i18n-provider";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { RotateCw, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Empty, Status } from "./shared";
+import { Empty, Notice, Status } from "./shared";
 import { wsPath } from "@/lib/api";
 
-export function TerminalUnavailable({message}: {message: string}) {
+type TerminalUnavailableMessage = string | {error: Error; retry: () => void};
+
+export function TerminalUnavailable({message}: {message: TerminalUnavailableMessage}) {
   const { t } = useT();
   return <section className="panel"><div className="section-head"><h2>{t("developmentTerminal")}</h2></div>
-    <Empty large icon={SquareTerminal}>{message}</Empty></section>;
+    {typeof message === "string" ? <Empty large icon={SquareTerminal}>{message}</Empty> :
+      <Notice error={message.error} retry={message.retry}/>}</section>;
 }
 
-export function WorkspaceTerminal({id, canConnect, unavailableMessage}: {id: string; canConnect: boolean; unavailableMessage: string}) {
+export function WorkspaceTerminal({id, canConnect, unavailableMessage}: {id: string; canConnect: boolean; unavailableMessage: TerminalUnavailableMessage}) {
   const { t } = useT();
   const terminalText = useEffectEvent(t);
   const mayDial = useEffectEvent(() => canConnect);

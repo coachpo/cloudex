@@ -18,6 +18,7 @@ import (
 	"github.com/coachpo/cloudex/apps/api/internal/control"
 	"github.com/coachpo/cloudex/apps/api/internal/remote"
 	"github.com/coachpo/cloudex/apps/api/internal/runtime"
+	"github.com/coachpo/cloudex/apps/api/internal/store"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"golang.org/x/crypto/ssh"
@@ -233,6 +234,49 @@ func TestDockerWorkspaceRemoteSSH(t *testing.T) {
 	if len(container.HostConfig.PortBindings[port]) != 0 || len(container.NetworkSettings.Ports[port]) != 0 {
 		t.Fatalf("workspace SSH port %s is published on the Docker host", port)
 	}
+	if _, e := docker.ContainerPause(ctx, info.ID, client.ContainerPauseOptions{}); e != nil {
+		t.Fatal(e)
+	}
+	paused := true
+	defer func() {
+		if paused {
+			cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if _, e := docker.ContainerUnpause(cleanup, info.ID, client.ContainerUnpauseOptions{}); e != nil {
+				t.Error(e)
+			}
+		}
+	}()
+	pausedKey, pausedLine := testSSHKey(t)
+	rotate(pausedLine)
+	get("paused")
+	// Wait for SSH admission's stored observation, not just Access's Docker inspection.
+	waitFor(t, "paused workspace status", func() bool {
+		var w store.Workspace
+		a.call("GET", path, nil, 200, &w)
+		return w.Paused && w.Observed == "stopped"
+	})
+	if _, e := docker.ContainerUnpause(ctx, info.ID, client.ContainerUnpauseOptions{}); e != nil {
+		t.Fatal(e)
+	}
+	paused = false
+	waitFor(t, "resumed workspace SSH access", func() bool {
+		var access control.Access
+		a.call("GET", path+"/access", nil, 200, &access)
+		return access.Status == "ready"
+	})
+	var resumed runtime.Container
+	a.call("GET", path+"/inspect", nil, 200, &resumed)
+	if resumed.ID != info.ID || resumed.StartedAt != info.StartedAt {
+		t.Fatal("resuming the workspace after key rotation replaced or restarted its container")
+	}
+	newSSH, e := dial(pausedKey, "coder", ssh.PublicKeys(pausedKey))
+	if e != nil {
+		t.Fatalf("SSH login with the public key saved while paused: %v", e)
+	}
+	newSSH.Close()
+	rotate(line)
+
 	a.call("POST", path+"/stop", nil, 202, &op)
 	a.opDone(op.Op)
 	get("stopped")

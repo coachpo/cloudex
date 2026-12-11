@@ -56,6 +56,16 @@ CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_GATEWAY_DNS=host.docker.internal \
 
 验证待发布的镜像时，在同一 Docker daemon 加载候选镜像，并同时设置 `CLOUDEX_TEST_WORKSPACE_IMAGE` 和 `CLOUDEX_TEST_CODEX_VERSION`，分别指向候选镜像引用和预期版本。矩阵等容器写入网关启动标记后安装临时凭据，再通过镜像内的正式启动器校验版本和网关协议。受控验收使用合成授权和本地假上游。[镜像发布工作流](../.github/workflows/docker-images.yml)
 
+### 容器接入检查
+
+从仓库根目录运行地址回归，不需 Docker 或真实网关。IPv6 字面量的 HTTPS 默认端口须为 `443`，显式端口按配置保留。
+
+```sh
+python3 -B -m unittest discover -s apps/api/internal/runtime -p test_gateway_probe.py -v
+```
+
+在上述隔离 Docker 环境中，从 `apps/api` 运行 `CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_GATEWAY_DNS=host.docker.internal go test -count=1 -v ./cmd/server -run '^TestDockerWorkspaceGatewayCheck$'`，核对诊断区分凭据待准备、TLS 失败、接通、路由错误和鉴权拒绝，并且不跟随重定向。
+
 ### 默认 Codex 沙箱
 
 在与目标 Host 使用相同内核和容器安全配置的隔离 Docker daemon 上单独运行。测试用正式 Workspace 容器配置启动镜像，从容器内以 `coder` 用户经正式启动器执行 `codex exec`。由固定版 Codex 选择默认沙箱。通过条件是假上游按顺序收到两步实际工具结果，且客户端收到完成事件。
@@ -119,6 +129,7 @@ DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
 
 | 场景 | 层与环境 | 最近通过的提交 | 结果与证据 |
 | --- | --- | --- | --- |
+| [容器接入检查](#容器接入检查) | 隔离 Docker 29.5.2，标准工作镜像中的 Python 3.13.5，测试 CA | 无 | 2026-12-11，基于 `60a876ee1a297e8628b61dcaec0c8903901487cf` 的未提交工作区通过地址回归和 `TestDockerWorkspaceGatewayCheck`。容器内 IPv6 回环上的受控服务确认 `https://[::1]` 请求送达 443，Host 和路径正确，并返回 `200`。 |
 | [镜像与分机验证](#镜像与分机验证)的受控矩阵 | 隔离 Colima Docker 29.5.2，`codex-cli 0.172.0`，合成授权与假上游 | 无，原记录未写受验提交 | 2026-12-10，基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的工作树构建标准镜像，等待网关启动标记后 16 项均通过。将 `gateway-init` 延后 2 秒时，原夹具的 `docker/codex-ws` 在准备容器时报 `workspace gateway credential operation failed`，加入等待后完成两次工具往返。 |
 | [默认 Codex 沙箱](#默认-codex-沙箱) | 隔离 Colima，Docker 29.5.2，Linux 6.8.0-117-generic arm64，`codex-cli 0.172.0`，本地构建的标准工作镜像 | 无 | 2026-12-10，基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的工作树重跑仍在首个工具处失败，输出 `bwrap: No permissions to create a new namespace`。沿用 Workspace 容器安全配置的 `strace` 捕获 `clone` 请求组合命名空间时返回 `EPERM`。实际 OCI 配置的内置 seccomp 只允许 `clone` 的命名空间掩码为零，拒绝了该调用。 |
 | [Host 接入凭据路径](../apps/api/internal/agentlink/gateway_credential_test.go) | 隔离 Colima Docker，`codex-cli 0.172.0`，合成凭据 | 无 | 2026-12-10 的工作树验收中，Agent mTLS 和 SSH 直连两项通过，两条路径均检查了启动配置和指令落盘。 |

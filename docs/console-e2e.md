@@ -36,14 +36,18 @@
 | [Access 的 Start 同因去重](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Access 发起 Start。收到回执后，分别让操作失败和 Workspace/SSH 同因错误先到。保持旧接入响应时改变 Workspace 原因，再让接入报告另一个原因。另让接入请求本身返回带原 Start 文案的 `409`，使用 Retry 后恢复，并保留旧操作记录重载页面。 | 相同原因只显示一次；若操作列表仍显示排队，则不提前提示 Start 失败。接入状态和 Retry 保留，不同的 Workspace 和 SSH 原因分别可见。独立的 `409` 即使同文案仍在 SSH 区域显示。暂停正常轮询后，去重状态与 `409` 状态下的 Retry 均触发接入查询；成功响应清除 `409`。历史 Start 不影响重载后的 SSH 提示。 |
 | [排队和 SSH 直连 Host 降级时保留终端](../apps/web/tests/console.browser.js) | 向已连接的模拟 Shell 写入变量，排队 Rebuild，然后将 Host 盘点状态改为 `degraded`。从终端按 Shift+Tab、Enter，再输入字符。取消排队后读回变量。另验证实际断开、容器换代、派发后重新排队及 Host 禁用。 | 原 WebSocket 在排队和降级时均可收发，取消后返回同一 Shell 中的变量。Shift+Tab 仍到达 Reconnect，Enter 不发新请求。实际断开显示 Disconnected，容器换代建立新连接，已派发的操作或 Host 禁用会关闭终端。 |
 | [加载终端时重新核对 Host 状态](../apps/web/tests/console.browser.js) | 暂挂首次连接的 xterm 脚本。将 Host 盘点状态改为 `degraded`，随后放行脚本，再恢复 Host 就绪。 | 脚本加载后仍没有创建 WebSocket。Host 恢复就绪时只建立一次连接。 |
+| [终端首次活动查询失败](../apps/web/tests/console.browser.js) | Workspace 与 Host 均就绪，首次读取 Workspace 操作列表时返回错误。点击 Terminal 中的 Retry 后放行成功响应。 | Terminal 显示请求错误而不是继续显示加载中；查询未成功前不创建 WebSocket，恢复后只建立一条可交互连接。 |
 | [Host 删除回执丢失](../apps/web/tests/host-removal.browser.js) | 在 Host 详情确认删除，丢弃 DELETE 回执。分别让后续详情读取返回 `404`、返回原登记，或持续失败。 | `404` 时显示已移除，Hosts 列表和 Workspace 放置选项均移除该 Host。查到原登记时允许重试。读取失败时显示结果待确认，重新检查仅发读取请求。 |
 | [保留卷清理](../apps/web/tests/retained-volumes.browser.js) | 在 320px 视口打开离线 Host 的零预留清单，取消一次清理确认。模拟请求回执丢失，分别让后续 GET 返回原记录和新操作，再让已登记的操作失败。 | 零预留项仍显示且页面无水平溢出。取消后焦点回触发按钮。结果未确认时，同一次请求使用原幂等键。读到操作失败后，再确认会发出新的请求，成功后清单项移除。 |
 | [取消保留卷清理](../apps/web/tests/retained-volumes.browser.js) | 取消离线 Host 上尚未派发的清理，依次模拟派发抢先并重新排队、丢失取消回执且结果待确认、丢失取消回执但清单已显示取消。 | 只提交清单中的操作 ID。派发后撤下取消入口。读取结果未确认时允许重试，确认已取消后清除提示、保留卷行和预留，键盘焦点回到清理按钮。再次清理使用新的幂等键。 |
 | [Codex 授权保存失败](../apps/web/tests/grants.browser.js) | 到达授权确认页，令保存返回带具体错误的 `409`。暂挂随后的状态查询，再以 `404` 结束查询。 | 暂挂期间立即显示原错误，允许取消，保存按钮停用。收到 `404` 后撤下保存按钮，原错误仍可见。 |
+| [Codex 授权本地保存可重试](../apps/web/tests/grants.browser.js) | 核对身份后首次保存返回 `500`，状态查询仍返回同一已核对身份；再次保存。 | 页面显示保存错误并允许重试。同一次尝试提交两次确认，第二次成功，不重新发起上游登录。 |
 | [Codex 设备码复制](../apps/web/tests/grants.browser.js) | 拦截授权创建、轮询和取消的请求，返回测试码，拦截验证页导航。单击设备码和复制按钮，模拟剪贴板写入被拒绝，再点击 Copy code and open verification page。 | 单击选中完整代码，复制按钮和验证链接均写入原设备码。写入被拒绝时显示手动复制提示。验证链接同时在新标签页打开夹具返回的 URL。 |
 | [Codex 网关接入检查](../apps/web/tests/grants.browser.js) | 在 Access 页查看已安装的凭据，执行检查，先返回 `tls_failed`，再重试并返回 `reachable`。从本区打开授权设置。 | 打开页面不触发网关检查。每次手动检查只发出一个请求，依次显示 TLS 排查提示与鉴权成功。授权链接打开同一 Workspace 的绑定设置。 |
 
 ## 当前验收记录
+
+2026-12-11，基于 `60a876ee1a297e8628b61dcaec0c8903901487cf` 的未提交工作区，在 Chromium 157.0.8103.15 和本地 Next.js 生产构建上通过 `console.browser.js` 和 `grants.browser.js`。终端首次活动查询返回 `409` 时未拨号，Retry 查询返回 `200` 后建立一条可交互连接，后续查询错误不打断已有连接。Codex 授权首次保存返回 `500` 后，同一尝试保留已核对的身份，第二次保存成功，无需再次登录。
 
 2026-12-11，基于 `cb632de045ee21d4d0b45b78f25f8cea99d32f69` 的未提交工作区，在本地 Next.js 和 Chromium 153.0.8010.12 的 320px、1100px 视口通过 Start / Stop、Rebuild / Reset 的生命周期反馈用例及 Access 的 Start 同因去重用例。两种轮询顺序均只显示一份相同原因；两处 Retry 在暂停轮询时均发出接入 GET。浏览器使用模拟 API；控制面的 Start / Stop 失败与重新核验另由 `internal/control` 的针对性 Go 测试验证，未运行真实 Docker 故障拓扑。
 

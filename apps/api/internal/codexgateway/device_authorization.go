@@ -59,6 +59,9 @@ func (s *Service) CancelDeviceAuthorization(owner, id string) error {
 	if a == nil || a.owner != owner || a.cancelDevice == nil || !time.Now().Before(a.expires) {
 		return store.ErrMissing
 	}
+	if a.confirming {
+		return errAuthorizationConfirming
+	}
 	delete(s.attempts, id)
 	a.cancelDevice()
 	return nil

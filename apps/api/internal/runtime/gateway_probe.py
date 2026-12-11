@@ -13,7 +13,8 @@ def probe(credential):
     if connect is None:
         return 10
     try:
-        with closing(connect(origin.hostname, origin.port, timeout=4)) as connection:
+        # Preserve IPv6 brackets so http.client can distinguish the address from the port.
+        with closing(connect(origin.netloc, timeout=4)) as connection:
             connection.request("GET", "/g/v1/codex-settings", headers={
                 "Authorization": "Bearer " + credential["token"],
             })

@@ -293,7 +293,8 @@ func (c *Control) syncWorkspaceSSHKeys(ctx context.Context, w store.Workspace, e
 		if err != nil {
 			return err
 		}
-		if current.State == "running" {
+		// Docker can copy the key file without executing in or unpausing the container.
+		if current.State == "running" || current.State == "paused" {
 			if err := engine.SyncAuthorizedKeys(ctx, current.ID, keys); err != nil && !errors.Is(err, runtime.ErrMissing) {
 				return err
 			}

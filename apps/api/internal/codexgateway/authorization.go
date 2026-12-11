@@ -25,6 +25,7 @@ type authorizationAttempt struct {
 	status, failure, failureCode               string
 	expires                                    time.Time
 	cancelDevice                               context.CancelFunc
+	confirming                                 bool
 }
 
 type AuthorizationStart struct {
@@ -117,8 +118,9 @@ func (s *Service) trackAuthorization(a *authorizationAttempt) error {
 }
 
 var (
-	errInvalidState = &Error{Status: http.StatusBadRequest, Code: "invalid_oauth_state", Message: "Sign-in expired or the callback was already used."}
-	errWrongAccount = &Error{Status: http.StatusConflict, Code: "oauth_identity_mismatch", Message: "The selected account, workspace or registration differs from this grant."}
+	errInvalidState            = &Error{Status: http.StatusBadRequest, Code: "invalid_oauth_state", Message: "Sign-in expired or the callback was already used."}
+	errWrongAccount            = &Error{Status: http.StatusConflict, Code: "oauth_identity_mismatch", Message: "The selected account, workspace or registration differs from this grant."}
+	errAuthorizationConfirming = &Error{Status: http.StatusConflict, Code: "authorization_confirming", Message: "This grant is already being saved. Wait for the confirmation to finish."}
 )
 
 func authorizationExchangeError(err error) error {
@@ -188,8 +190,26 @@ func (s *Service) ConfirmAuthorization(ctx context.Context, owner, id string) (s
 		s.mu.Unlock()
 		return store.Grant{}, &Error{Status: http.StatusConflict, Code: "authorization_not_ready", Message: "Sign-in must complete before the grant can be saved."}
 	}
-	delete(s.attempts, id)
+	if a.confirming {
+		s.mu.Unlock()
+		return store.Grant{}, errAuthorizationConfirming
+	}
+	a.confirming = true
 	s.mu.Unlock()
+
+	// A failed local transaction can be retried without repeating the exchange.
+	// Do not reinsert the attempt if it expires or the service closes meanwhile.
+	consume := false
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if consume {
+			delete(s.attempts, id)
+		} else {
+			a.confirming = false
+		}
+	}()
+
 	grantID := a.grantID
 	if grantID == "" {
 		grantID = store.ID()
@@ -200,9 +220,6 @@ func (s *Service) ConfirmAuthorization(ctx context.Context, owner, id string) (s
 	}
 	if a.grantID == "" {
 		err = s.Store.AddGrant(ctx, g)
-		if errors.Is(err, store.ErrConflict) {
-			return g, &Error{Status: http.StatusConflict, Code: "grant_exists", Message: "This identity already has a grant for this registration and workspace."}
-		}
 	} else {
 		fence := &s.grantState(g.ID).fence
 		fence.Lock()
@@ -211,9 +228,15 @@ func (s *Service) ConfirmAuthorization(ctx context.Context, owner, id string) (s
 			s.cancelAdmissions("", g.ID)
 		}
 		fence.Unlock()
-		if errors.Is(err, store.ErrConflict) {
+	}
+	conflict := errors.Is(err, store.ErrConflict)
+	// A committed save is consumed even if reading back the result fails.
+	consume = err == nil || conflict
+	if conflict {
+		if a.grantID != "" {
 			return g, errGrantMoved
 		}
+		return g, &Error{Status: http.StatusConflict, Code: "grant_exists", Message: "This identity already has a grant for this registration and workspace."}
 	}
 	if err != nil {
 		return g, err

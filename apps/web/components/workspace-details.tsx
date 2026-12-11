@@ -55,10 +55,13 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
   const running=containerRunning&&reachable&&!busy;
   const hostDisabled=host.data?.scheduling_state==="disabled";
   const operationDispatched=activeOperation&&(activeOperation.status==="running"||activeOperation.attempts>0);
-  const terminalCanConnect=running&&!hostDisabled&&!!o.data;
+  const terminalReady=running&&!hostDisabled;
+  const terminalCanConnect=terminalReady&&!!o.data;
+  const terminalActivityError=terminalReady&&!o.data?o.error:null;
   const terminalMayRemain=containerRunning&&!hostDisabled&&!operationDispatched&&
     (reachable||(host.data?.connection_type==="ssh"&&host.data.status==="degraded"));
-  const terminalUnavailable=t(!reachable||hostDisabled?"terminalHostUnavailable":state==="paused"?"terminalContainerPaused":
+  const terminalUnavailable=terminalActivityError ? {error:terminalActivityError,retry:()=>o.refetch()} :
+    t(!reachable||hostDisabled?"terminalHostUnavailable":state==="paused"?"terminalContainerPaused":
     busy?"terminalOperationPending":containerRunning?"loadingActivity":"waitForWorkspaceStart");
   const receipt = latestRequest?.view === view && latestRequest.receipt?.result.workspace_id === id
     ? latestRequest.receipt : undefined;

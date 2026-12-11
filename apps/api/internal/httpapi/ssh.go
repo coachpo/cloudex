@@ -47,8 +47,8 @@ func (s *Server) setSSHKeys(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 	defer cancel()
 	if err := s.Control.SyncSSHKeys(ctx); err != nil {
-		slog.Warn("update SSH keys on running workspaces", "error", err)
-		problem(w, r, http.StatusServiceUnavailable, "SSH_KEY_SYNC_FAILED", "Public keys are saved, but could not be sent to all running workspaces. Retry the update.")
+		slog.Warn("update SSH keys on workspaces", "error", err)
+		problem(w, r, http.StatusServiceUnavailable, "SSH_KEY_SYNC_FAILED", "Public keys are saved, but some workspaces did not receive the update. Retry the update.")
 		return
 	}
 	send(w, r, sshKeySettings{PublicKeys: keys}, nil)
