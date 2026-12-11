@@ -43,6 +43,9 @@ jobs:
       - name: Build web and run checks
         run: make build check
 
+      - name: Check Workspace Codex launcher
+        run: python3 -B -m unittest discover -s docker -p 'test_workspace_codex.py' -v
+
   # Each platform builds on a native runner and pushes by digest. The Next.js
   # build crashes under QEMU, and its standalone output bundles
   # platform-specific sharp binaries, so the web image cannot be cross-built.
@@ -141,7 +144,7 @@ jobs:
   workspace:
     needs: verify
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -185,6 +188,7 @@ jobs:
           context: .
           file: docker/Dockerfile.workspace
           platforms: ${{ matrix.platform }}
+          build-args: CODEX_BUILD_JOBS=1
           load: true
           tags: ${{ env.CANDIDATE_IMAGE }}
           labels: ${{ steps.meta.outputs.labels }}

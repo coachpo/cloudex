@@ -284,10 +284,14 @@ with patch("os.execve") as execute:
     configure([])
 if execute.call_count != 1:
     raise RuntimeError("expected the launcher to start Codex exactly once")
-home = Path(execute.call_args.args[2]["CODEX_HOME"])
-if (home / "config.toml").read_text() != "model_context_window = 65536":
+environment = execute.call_args.args[2]
+home = Path(environment["CODEX_HOME"])
+snapshot = Path(environment["CODEX_CLOUDEX_STARTUP_DIR"])
+if snapshot.parent != home / ".cloudex-startup":
+    raise RuntimeError("expected a startup snapshot in the active grant's home")
+if (snapshot / "config.toml").read_text() != "model_context_window = 65536":
     raise RuntimeError("expected the launcher to apply startup config")
-if (home / "AGENTS.md").read_text() != "# Fixture instructions":
+if (snapshot / "AGENTS.md").read_text() != "# Fixture instructions":
     raise RuntimeError("expected the launcher to apply startup instructions")
 print(home.relative_to(Path.home().resolve()))
 `

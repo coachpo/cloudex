@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
-from fcntl import LOCK_NB, flock
 from http.client import HTTPResponse
 import importlib.util
 import io
@@ -59,7 +58,9 @@ class CatalogConnectionTest(unittest.TestCase):
             self.assertIn("Unable to reach the Cloudex model catalog", provider["env_key_instructions"])
             self.assertNotIn("CLOUDEX_GATEWAY_TOKEN", env)
             self.assertEqual(Path(env["CODEX_HOME"]).name, "unavailable")
-            self.assertEqual((Path(env["CODEX_HOME"]) / "config.toml").read_bytes(), b"")
+            snapshot = Path(env["CODEX_CLOUDEX_STARTUP_DIR"])
+            self.assertEqual(snapshot.parent, Path(env["CODEX_HOME"]) / ".cloudex-startup")
+            self.assertEqual((snapshot / "config.toml").read_bytes(), b"")
             self.assertIn("Unable to reach the Cloudex model catalog", stderr.getvalue())
             build_opener.return_value.open.assert_called_once()
 
@@ -84,6 +85,7 @@ class StartupSettingsTest(unittest.TestCase):
             "OPENAI_API_KEY": "synthetic",
             "CODEX_API_KEY": "synthetic",
             "CODEX_SQLITE_HOME": "/fixture",
+            "CODEX_CLOUDEX_STARTUP_DIR": "/old-snapshot",
         }
         self.load_credential = self.enterContext(patch.object(workspace_codex, "load_credential", return_value=CREDENTIAL))
         self.build_opener = self.enterContext(patch.object(workspace_codex, "build_opener"))
@@ -108,8 +110,10 @@ class StartupSettingsTest(unittest.TestCase):
         overrides, env = self.start(config, instructions)
 
         self.assertEqual(Path(env["CODEX_HOME"]), self.home)
-        self.assertEqual((self.home / "config.toml").read_bytes(), config.encode())
-        self.assertEqual((self.home / "AGENTS.md").read_bytes(), instructions.encode())
+        snapshot = Path(env["CODEX_CLOUDEX_STARTUP_DIR"])
+        self.assertEqual(snapshot.parent, self.home / ".cloudex-startup")
+        self.assertEqual((snapshot / "config.toml").read_bytes(), config.encode())
+        self.assertEqual((snapshot / "AGENTS.md").read_bytes(), instructions.encode())
         catalog = Path(overrides.pop("model_catalog_json"))
         self.assertEqual(catalog.parent, self.home)
         self.assertEqual(catalog.read_bytes(), CATALOG)
@@ -150,85 +154,78 @@ class StartupSettingsTest(unittest.TestCase):
             self.assertEqual(proxy.proxies, {})
             self.assertIsInstance(redirect, workspace_codex.NoRedirect)
 
-    def test_replaces_settings_on_next_launch_and_removes_cleared_agents(self):
-        self.start('model = "preferred-model"', "# Previous instructions\n")
+    def test_new_launch_observes_cleared_settings_without_changing_previous_snapshot(self):
+        _, env = self.start('model = "preferred-model"', "# Previous instructions\n")
+        previous = Path(env["CODEX_CLOUDEX_STARTUP_DIR"])
 
-        overrides, _ = self.start('model = "unavailable-model"\n', "")
+        overrides, env = self.start('model = "unavailable-model"\n', "")
+        current = Path(env["CODEX_CLOUDEX_STARTUP_DIR"])
         self.assertEqual(overrides["model"], "first-model")
         self.assertEqual(overrides["shell_environment_policy"]["exclude"], ["CLOUDEX_GATEWAY_TOKEN"])
-        self.assertEqual((self.home / "config.toml").read_bytes(), b'model = "unavailable-model"\n')
-        self.assertFalse((self.home / "AGENTS.md").exists())
+        self.assertEqual((current / "config.toml").read_bytes(), b'model = "unavailable-model"\n')
+        self.assertFalse((current / "AGENTS.md").exists())
+        self.assertEqual((previous / "config.toml").read_bytes(), b'model = "preferred-model"')
+        self.assertEqual((previous / "AGENTS.md").read_bytes(), b"# Previous instructions\n")
 
-        overrides, _ = self.start("", "")
+        overrides, env = self.start("", "")
         self.assertEqual(overrides["model"], "first-model")
-        self.assertEqual((self.home / "config.toml").read_bytes(), b"")
+        self.assertEqual((Path(env["CODEX_CLOUDEX_STARTUP_DIR"]) / "config.toml").read_bytes(), b"")
 
-    def test_concurrent_launches_fetch_and_install_one_settings_pair_at_a_time(self):
-        first_config_written = Event()
-        first_agents_written = Event()
-        second_ready = Event()
-        first_may_finish = Event()
+    def test_concurrent_launches_read_their_own_snapshot_and_keep_the_same_history_home(self):
+        self.launch.environ.pop("CODEX_CLOUDEX_STARTUP_DIR")
+        first_ready = Event()
+        second_started = Event()
         launch = local()
-        first = ('model_reasoning_effort = "low"\n', "# First revision\n")
-        second = ('model_reasoning_effort = "high"\n', "# Second revision\n")
-        real_write = workspace_codex.atomic_write
+        first = ('model = "first-model"\n', "# First revision\n")
+        second = ('model = "preferred-model"\n', "# Second revision\n")
+        self.home.mkdir(parents=True)
+        history = self.home / "history.jsonl"
+        history.write_bytes(b"fixture history")
 
         def settings(*_):
-            if launch.files == second:
-                first_finished = first_agents_written.is_set()
-                second_ready.set()
-                self.assertTrue(first_finished, "second launch fetched settings before the first pair was written")
             config, agents = launch.files
             return config, agents, tomllib.loads(config)
 
-        def write(path, data):
-            real_write(path, data)
+        def execve(_binary, args, env):
             if launch.files == first:
-                if path.name == "config.toml":
-                    first_config_written.set()
-                    self.assertTrue(first_may_finish.wait(5), "first launch was not released")
-                elif path.name == "AGENTS.md":
-                    first_agents_written.set()
-
-        def lock(file, operation):
+                first_ready.set()
+                self.assertTrue(second_started.wait(5), "second launch did not reach exec")
+            home = Path(env["CODEX_HOME"])
+            snapshot = Path(env.get("CODEX_CLOUDEX_STARTUP_DIR", home))
+            overrides = tomllib.loads("\n".join(args[2:-2:2]))
+            launch.observed = (
+                overrides["model"], (snapshot / "config.toml").read_text(),
+                (snapshot / "AGENTS.md").read_text(), home, snapshot,
+            )
             if launch.files == second:
-                try:
-                    flock(file, operation | LOCK_NB)
-                except BlockingIOError:
-                    second_ready.set()
-                else:
-                    self.fail("second launch could acquire the settings lock during the first write")
-            flock(file, operation)
+                second_started.set()
 
         def start(files):
             launch.files = files
             workspace_codex.main(["exec", "fixture"])
+            return launch.observed
 
         with (
-            patch.object(workspace_codex, "load_catalog", return_value=(CATALOG, ["first-model"])),
+            patch.object(workspace_codex, "load_catalog", return_value=(CATALOG, ["first-model", "preferred-model"])),
             patch.object(workspace_codex, "load_settings", side_effect=settings),
-            patch.object(workspace_codex, "atomic_write", side_effect=write),
-            patch.object(workspace_codex, "flock", side_effect=lock, create=True),
             ThreadPoolExecutor(max_workers=2) as workers,
         ):
+            self.launch.execve.side_effect = execve
             initial = workers.submit(start, first)
-            try:
-                self.assertTrue(first_config_written.wait(5), "first launch did not write config.toml")
-                latest = workers.submit(start, second)
-                self.assertTrue(second_ready.wait(5), "second launch did not reach the settings lock")
-            finally:
-                first_may_finish.set()
-            initial.result()
-            latest.result()
+            self.assertTrue(first_ready.wait(5), "first launch did not reach exec")
+            latest = workers.submit(start, second).result(5)
+            original = initial.result(5)
 
-        self.assertEqual((self.home / "config.toml").read_bytes(), second[0].encode())
-        self.assertEqual((self.home / "AGENTS.md").read_bytes(), second[1].encode())
+        self.assertEqual(original[:4], ("first-model", *first, self.home))
+        self.assertEqual(latest[:4], ("preferred-model", *second, self.home))
+        self.assertNotEqual(original[4], latest[4])
+        self.assertEqual(history.read_bytes(), b"fixture history")
 
     def test_keyed_shell_filters_keep_the_keyed_representation(self):
         config = '[shell_environment_policy.filters]\n"SECRET_*" = "exclude"\n"PATH" = "include"\n'
-        overrides, _ = self.start(config, "")
+        overrides, env = self.start(config, "")
 
-        self.assertEqual((self.home / "config.toml").read_bytes(), config.encode())
+        self.assertEqual((Path(env["CODEX_CLOUDEX_STARTUP_DIR"]) / "config.toml").read_bytes(), config.encode())
         self.assertEqual(overrides["shell_environment_policy"], {
             "filters": {"CLOUDEX_GATEWAY_TOKEN": "exclude"},
         })
@@ -260,5 +257,7 @@ class StartupSettingsTest(unittest.TestCase):
         self.assertNotIn("model", overrides)
         self.assertNotIn("CLOUDEX_GATEWAY_TOKEN", env)
         self.assertEqual(Path(env["CODEX_HOME"]), unavailable)
-        self.assertEqual((unavailable / "config.toml").read_bytes(), b"")
-        self.assertFalse((unavailable / "AGENTS.md").exists())
+        snapshot = Path(env["CODEX_CLOUDEX_STARTUP_DIR"])
+        self.assertEqual(snapshot.parent, unavailable / ".cloudex-startup")
+        self.assertEqual((snapshot / "config.toml").read_bytes(), b"")
+        self.assertFalse((snapshot / "AGENTS.md").exists())

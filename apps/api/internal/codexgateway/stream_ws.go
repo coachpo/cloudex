@@ -402,7 +402,7 @@ func (s *upstreamSocket) streamRound(scope requestScope, current store.Submissio
 func (s *upstreamSocket) forwardRoundEvent(event wsFrame, scope requestScope, current store.Submission, progress *responseProgress) error {
 	kind := progress.observe(event.body, "")
 	if kind == "response.completed" && !progress.terminal {
-		// Completion must supply its own valid response ID.
+		// Do not forward a completion the gateway could not validate.
 		return nil
 	}
 	if kind == "response.metadata" {

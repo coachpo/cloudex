@@ -1,13 +1,66 @@
-FROM node:26.13.1-trixie
-
+# syntax=docker/dockerfile:1
 ARG CODEX_VERSION=0.172.0
+
+FROM node:26.13.1-trixie AS codex-npm
+ARG CODEX_VERSION
+RUN npm install --global "@openai/codex@${CODEX_VERSION}"
+
+FROM rust:1.99.1-trixie AS codex-source
+ARG CODEX_VERSION
+ARG TARGETARCH
+ENV CODEX_COMMIT=3d86e43b075adeba2193ec5c22ac92f55afd82e6
+WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake protobuf-compiler python3 sudo xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --retry 3 "https://codeload.github.com/openai/codex/tar.gz/${CODEX_COMMIT}" -o /tmp/codex.tar.gz \
+    && echo 'be8b4a98bdf383810eaee3c4f5b74c8f04c68e91cdf15081b3a900d9a88aeecd  /tmp/codex.tar.gz' | sha256sum -c - \
+    && tar -xzf /tmp/codex.tar.gz --strip-components=1 -C /src \
+    && rm /tmp/codex.tar.gz \
+    && python3 -c 'import sys, tomllib; assert tomllib.load(open("codex-rs/Cargo.toml", "rb"))["workspace"]["package"]["version"] == sys.argv[1]' "${CODEX_VERSION}"
+COPY docker/prepare-codex-build.sh /usr/local/bin/prepare-codex-build
+RUN bash /usr/local/bin/prepare-codex-build "${TARGETARCH}"
+
+FROM codex-source AS codex-build
+ARG TARGETARCH
+ARG CODEX_BUILD_JOBS=2
+COPY docker/codex-startup-snapshot.patch /tmp/codex-startup-snapshot.patch
+RUN git apply /tmp/codex-startup-snapshot.patch
+WORKDIR /src/codex-rs
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+# The release tag changes the workspace version; its lockfile still has 0.0.0
+# for workspace crates. Normalize it like upstream's release build does.
+RUN --mount=from=codex-npm,source=/usr/local/lib/node_modules/@openai/codex,target=/npm-codex,readonly \
+    --mount=type=cache,id=cloudex-codex-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cloudex-codex-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=cloudex-codex-release-${TARGETARCH},target=/src/codex-rs/target,sharing=locked \
+    while IFS= read -r setting; do export "$setting"; done < /opt/codex-build/env \
+    && set -- /npm-codex/node_modules/@openai/codex-linux-*/vendor/"${TARGET}" \
+    && test "$#" -eq 1 \
+    && bwrap_sha256=$(sha256sum "$1/codex-resources/bwrap") \
+    && cargo update --workspace \
+    && CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=off \
+       CODEX_BWRAP_SHA256="${bwrap_sha256%% *}" STABLE_GIT_COMMIT="${CODEX_COMMIT}" \
+       cargo build --locked --release --jobs "${CODEX_BUILD_JOBS}" --target "${TARGET}" --bin codex \
+    && install -D -m 0755 "target/${TARGET}/release/codex" /out/codex \
+    && strip --strip-debug --strip-unneeded /out/codex
+
+FROM node:26.13.1-trixie
+ARG CODEX_VERSION
+# Keep the official npm launcher and resources, including the exact bubblewrap
+# binary whose digest is embedded into the patched executable.
+RUN --mount=from=codex-npm,source=/usr/local/lib/node_modules/@openai/codex,target=/npm-codex,readonly \
+    --mount=from=codex-build,source=/out,target=/codex-build,readonly \
+    install -d /usr/local/libexec /usr/local/lib/node_modules/@openai/codex \
+    && cp -a /npm-codex/. /usr/local/lib/node_modules/@openai/codex/ \
+    && set -- /usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*-unknown-linux-musl/bin/codex \
+    && test "$#" -eq 1 && test -x "$1" \
+    && install -m 0755 /codex-build/codex "$1" \
+    && ln -s ../lib/node_modules/@openai/codex/bin/codex.js /usr/local/libexec/cloudex-codex
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git openssh-client openssh-server procps python3 python3-venv ripgrep \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/ssh/ssh_host_* \
-    && npm install --global "@openai/codex@${CODEX_VERSION}" \
-    && install -d /usr/local/libexec \
-    && mv /usr/local/bin/codex /usr/local/libexec/cloudex-codex \
     && useradd --create-home --uid 10001 --user-group --shell /bin/bash --password '*' coder \
     && install -d -o coder -g coder -m 0700 /workspace \
     && install -d -o coder -g coder -m 0700 /home/coder/.config \
@@ -19,6 +72,9 @@ COPY docker/workspace-control.py /usr/local/bin/workspace-control
 COPY docker/workspace-codex.py /usr/local/bin/codex
 COPY docker/workspace-sshd.sh /usr/local/bin/workspace-sshd
 COPY docker/sshd_config /etc/cloudex-sshd_config
+COPY --from=codex-source /src/LICENSE /src/NOTICE /usr/share/doc/cloudex-codex/
+COPY docker/codex-startup-snapshot.patch /usr/share/doc/cloudex-codex/
+COPY docker/codex-build-notice.txt /usr/share/doc/cloudex-codex/
 RUN chmod 0755 /usr/local/bin/workspace-control /usr/local/bin/workspace-sshd /usr/local/bin/codex \
     && test "$(/usr/local/libexec/cloudex-codex --version)" = "codex-cli ${CODEX_VERSION}"
 WORKDIR /workspace

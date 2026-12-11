@@ -1,0 +1,579 @@
+diff --git a/codex-rs/cli/src/doctor.rs b/codex-rs/cli/src/doctor.rs
+--- a/codex-rs/cli/src/doctor.rs
++++ b/codex-rs/cli/src/doctor.rs
+@@ -1212,7 +1212,7 @@
+ }
+ 
+ fn config_toml_details(config: &Config, details: &mut Vec<String>) {
+-    let config_path = config.codex_home.join(codex_config::CONFIG_TOML_FILE);
++    let config_path = codex_config::user_config_path(&config.codex_home);
+     details.push(format!("config.toml: {}", config_path.display()));
+     match std::fs::read_to_string(&config_path) {
+         Ok(contents) => match toml::from_str::<toml::Value>(&contents) {
+diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
+--- a/codex-rs/cli/src/main.rs
++++ b/codex-rs/cli/src/main.rs
+@@ -2115,7 +2115,7 @@
+         return;
+     }
+ 
+-    let config_path = codex_home.join(codex_config::CONFIG_TOML_FILE);
++    let config_path = codex_config::user_config_path(codex_home);
+     eprintln!(
+         "Under-development features enabled: {feature}. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set `suppress_unstable_features_warning = true` in {}.",
+         config_path.display()
+diff --git a/codex-rs/codex-home/src/instructions/mod.rs b/codex-rs/codex-home/src/instructions/mod.rs
+--- a/codex-rs/codex-home/src/instructions/mod.rs
++++ b/codex-rs/codex-home/src/instructions/mod.rs
+@@ -8,6 +8,7 @@
+ use codex_extension_api::LoadedUserInstructions;
+ use codex_extension_api::UserInstructionsProvider;
+ use codex_utils_absolute_path::AbsolutePathBuf;
++use codex_utils_absolute_path::cloudex_startup_dir;
+ 
+ const DEFAULT_AGENTS_MD_FILENAME: &str = "AGENTS.md";
+ const LOCAL_AGENTS_MD_FILENAME: &str = "AGENTS.override.md";
+@@ -15,7 +16,7 @@
+ /// Loads user instructions from a Codex home directory.
+ #[derive(Clone, Debug)]
+ pub struct CodexHomeUserInstructionsProvider {
+-    codex_home: AbsolutePathBuf,
++    instructions_dir: AbsolutePathBuf,
+     // Cached instructions and warning history are shared across provider clones.
+     state: Arc<Mutex<InstructionsState>>,
+ }
+@@ -32,7 +33,7 @@
+     /// Creates a provider rooted at the supplied absolute Codex home directory.
+     pub fn new(codex_home: AbsolutePathBuf) -> Self {
+         Self {
+-            codex_home,
++            instructions_dir: cloudex_startup_dir(&codex_home).unwrap_or(codex_home),
+             state: Arc::new(Mutex::new(InstructionsState::default())),
+         }
+     }
+@@ -41,7 +42,7 @@
+     async fn load_from_codex_home(&self) -> LoadedUserInstructions {
+         let mut warnings = Vec::new();
+         for candidate in [LOCAL_AGENTS_MD_FILENAME, DEFAULT_AGENTS_MD_FILENAME] {
+-            let path = self.codex_home.join(candidate);
++            let path = self.instructions_dir.join(candidate);
+             match tokio::fs::metadata(path.as_path()).await {
+                 Ok(metadata) if !metadata.is_file() => continue,
+                 Ok(_) => {}
+diff --git a/codex-rs/config/src/lib.rs b/codex-rs/config/src/lib.rs
+--- a/codex-rs/config/src/lib.rs
++++ b/codex-rs/config/src/lib.rs
+@@ -58,6 +58,49 @@
+ pub mod types;
+ 
+ pub const CONFIG_TOML_FILE: &str = "config.toml";
++
++pub fn user_config_dir(codex_home: &std::path::Path) -> std::path::PathBuf {
++    codex_utils_absolute_path::cloudex_startup_dir(codex_home).map_or_else(
++        || codex_home.to_path_buf(),
++        codex_utils_absolute_path::AbsolutePathBuf::into_path_buf,
++    )
++}
++
++pub fn user_config_path(codex_home: &std::path::Path) -> std::path::PathBuf {
++    user_config_dir(codex_home).join(CONFIG_TOML_FILE)
++}
++
++fn base_user_config_path(
++    codex_home: &std::path::Path,
++) -> std::io::Result<codex_utils_absolute_path::AbsolutePathBuf> {
++    use codex_utils_absolute_path::AbsolutePathBuf;
++    use codex_utils_absolute_path::CLOUDEX_STARTUP_DIR_ENV;
++    use codex_utils_absolute_path::cloudex_startup_dir;
++
++    if std::env::var_os(CLOUDEX_STARTUP_DIR_ENV).is_some() {
++        return cloudex_startup_dir(codex_home)
++            .map(|snapshot| snapshot.join(CONFIG_TOML_FILE))
++            .ok_or_else(|| {
++                std::io::Error::new(
++                    std::io::ErrorKind::InvalidInput,
++                    format!("{CLOUDEX_STARTUP_DIR_ENV} must name a launch directory under CODEX_HOME/.cloudex-startup"),
++                )
++            });
++    }
++    Ok(AbsolutePathBuf::resolve_path_against_base(
++        CONFIG_TOML_FILE,
++        codex_home,
++    ))
++}
++
++/// A relocated base config retains the relative-path base of the grant home.
++pub fn cloudex_user_config_base_dir<'a>(
++    codex_home: &'a std::path::Path,
++    config_path: &std::path::Path,
++) -> Option<&'a std::path::Path> {
++    let snapshot = codex_utils_absolute_path::cloudex_startup_dir(codex_home)?;
++    (snapshot.join(CONFIG_TOML_FILE).as_path() == config_path).then_some(codex_home)
++}
+ 
+ pub use application_requirements::ApplicationNetworkRequirementsToml;
+ pub use application_requirements::ApplicationRequirementsToml;
+diff --git a/codex-rs/config/src/loader/local.rs b/codex-rs/config/src/loader/local.rs
+--- a/codex-rs/config/src/loader/local.rs
++++ b/codex-rs/config/src/loader/local.rs
+@@ -11,7 +11,6 @@
+ use super::requirements_layers_from_legacy_scheme;
+ use super::system_config_toml_file_with_overrides;
+ use super::system_requirements_toml_file_with_overrides;
+-use crate::CONFIG_TOML_FILE;
+ use crate::ConfigLayerSource;
+ use crate::ConfigRequirements;
+ use crate::LoaderOverrides;
+@@ -119,9 +118,14 @@
+     let system_file = system_config_toml_file_with_overrides(overrides)?;
+     let system =
+         load_config_toml_for_required_layer_raw(fs, &system_file, /*strict_config*/ false).await?;
+-    let user_file = codex_home.join(CONFIG_TOML_FILE);
+-    let user =
+-        load_config_toml_for_required_layer_raw(fs, &user_file, /*strict_config*/ false).await?;
++    let user_file = crate::base_user_config_path(&codex_home)?;
++    let user = super::load_config_toml_raw_with_base(
++        fs,
++        &user_file,
++        /*strict_config*/ false,
++        crate::cloudex_user_config_base_dir(&codex_home, &user_file),
++    )
++    .await?;
+ 
+     let mut discovery_config = TomlValue::Table(toml::map::Map::new());
+     merge_toml_values(&mut discovery_config, &system.toml);
+diff --git a/codex-rs/config/src/loader/mod.rs b/codex-rs/config/src/loader/mod.rs
+--- a/codex-rs/config/src/loader/mod.rs
++++ b/codex-rs/config/src/loader/mod.rs
+@@ -296,13 +296,14 @@
+     // profile config as a second user layer on top so the profile only needs to
+     // contain overrides.
+     let active_user_file = overrides.user_config_path(codex_home)?;
+-    let base_user_file = AbsolutePathBuf::resolve_path_against_base(CONFIG_TOML_FILE, codex_home);
++    let base_user_file = crate::base_user_config_path(codex_home)?;
+     let base_user_layer = load_user_config_layer(
+         fs,
+         &base_user_file,
+         /*profile*/ None,
+         ignore_user_config,
+         strict_config,
++        crate::cloudex_user_config_base_dir(codex_home, &base_user_file),
+     )
+     .await?;
+     if let Some(active_user_profile) = active_user_profile.as_ref()
+@@ -337,6 +338,7 @@
+                 active_user_profile.as_ref(),
+                 ignore_user_config,
+                 strict_config,
++                /*base_dir_override*/ None,
+             )
+             .await?,
+         );
+@@ -559,6 +561,7 @@
+     profile: Option<&ProfileV2Name>,
+     ignore_user_config: bool,
+     strict_config: bool,
++    base_dir_override: Option<&Path>,
+ ) -> io::Result<ConfigLayerEntry> {
+     let profile = profile.map(ToString::to_string);
+     if ignore_user_config {
+@@ -571,16 +574,16 @@
+         ));
+     }
+ 
+-    load_config_toml_for_required_layer(fs, user_file, strict_config, |config_toml| {
+-        ConfigLayerEntry::new(
+-            ConfigLayerSource::User {
+-                file: user_file.clone(),
+-                profile: profile.clone(),
+-            },
+-            config_toml,
+-        )
+-    })
+-    .await
++    let loaded =
++        load_config_toml_raw_with_base(fs, user_file, strict_config, base_dir_override).await?;
++    let config_toml = resolve_relative_paths_in_config_toml(loaded.toml, &loaded.base_dir)?;
++    Ok(ConfigLayerEntry::new(
++        ConfigLayerSource::User {
++            file: user_file.clone(),
++            profile,
++        },
++        config_toml,
++    ))
+ }
+ 
+ fn insert_layer_by_precedence(layers: &mut Vec<ConfigLayerEntry>, layer: ConfigLayerEntry) {
+@@ -623,6 +626,21 @@
+     toml_file: &AbsolutePathBuf,
+     strict_config: bool,
+ ) -> io::Result<LoadedTomlFile> {
++    load_config_toml_raw_with_base(
++        fs,
++        toml_file,
++        strict_config,
++        /*base_dir_override*/ None,
++    )
++    .await
++}
++
++async fn load_config_toml_raw_with_base(
++    fs: &dyn ExecutorFileSystem,
++    toml_file: &AbsolutePathBuf,
++    strict_config: bool,
++    base_dir_override: Option<&Path>,
++) -> io::Result<LoadedTomlFile> {
+     let config_parent = toml_file.as_path().parent().ok_or_else(|| {
+         io::Error::new(
+             io::ErrorKind::InvalidData,
+@@ -632,7 +650,7 @@
+             ),
+         )
+     })?;
+-    let base_dir = AbsolutePathBuf::from_absolute_path(config_parent)?;
++    let base_dir = AbsolutePathBuf::from_absolute_path(base_dir_override.unwrap_or(config_parent))?;
+     let toml_file_uri = PathUri::from_abs_path(toml_file);
+     let toml_value = match fs
+         .read_file_text(&toml_file_uri, Default::default(), /*sandbox*/ None)
+@@ -645,17 +663,12 @@
+                 io_error_from_config_error(io::ErrorKind::InvalidData, config_error, Some(err))
+             })?;
+             if strict_config {
+-                validate_config_toml_strictly(
+-                    toml_file.as_path(),
+-                    &contents,
+-                    &config,
+-                    config_parent,
+-                )?;
++                validate_config_toml_strictly(toml_file.as_path(), &contents, &config, &base_dir)?;
+             }
+             Ok(config)
+         }
+         Err(e) => {
+-            if e.kind() == io::ErrorKind::NotFound {
++            if e.kind() == io::ErrorKind::NotFound && base_dir_override.is_none() {
+                 Ok(TomlValue::Table(toml::map::Map::new()))
+             } else {
+                 Err(io::Error::new(
+diff --git a/codex-rs/config/src/marketplace_edit.rs b/codex-rs/config/src/marketplace_edit.rs
+--- a/codex-rs/config/src/marketplace_edit.rs
++++ b/codex-rs/config/src/marketplace_edit.rs
+@@ -9,7 +9,9 @@
+ use toml_edit::Value as TomlValue;
+ use toml_edit::value;
+ 
++#[cfg(test)]
+ use crate::CONFIG_TOML_FILE;
++use crate::user_config_path;
+ 
+ pub struct MarketplaceConfigUpdate<'a> {
+     pub source_type: &'a str,
+@@ -30,7 +32,7 @@
+     marketplace_name: &str,
+     update: &MarketplaceConfigUpdate<'_>,
+ ) -> std::io::Result<()> {
+-    let config_path = codex_home.join(CONFIG_TOML_FILE);
++    let config_path = user_config_path(codex_home);
+     let mut doc = read_or_create_document(&config_path)?;
+     upsert_marketplace(&mut doc, marketplace_name, update);
+     fs::create_dir_all(codex_home)?;
+@@ -46,7 +48,7 @@
+     codex_home: &Path,
+     marketplace_name: &str,
+ ) -> std::io::Result<RemoveMarketplaceConfigOutcome> {
+-    let config_path = codex_home.join(CONFIG_TOML_FILE);
++    let config_path = user_config_path(codex_home);
+     let mut doc = match fs::read_to_string(&config_path) {
+         Ok(raw) => raw
+             .parse::<DocumentMut>()
+diff --git a/codex-rs/config/src/mcp_edit.rs b/codex-rs/config/src/mcp_edit.rs
+--- a/codex-rs/config/src/mcp_edit.rs
++++ b/codex-rs/config/src/mcp_edit.rs
+@@ -4,13 +4,13 @@
+ 
+ use toml::Value as TomlValue;
+ 
+-use crate::CONFIG_TOML_FILE;
+ use crate::McpServerConfig;
++use crate::user_config_path;
+ 
+ pub async fn load_global_mcp_servers(
+     codex_home: &Path,
+ ) -> std::io::Result<BTreeMap<String, McpServerConfig>> {
+-    let config_path = codex_home.join(CONFIG_TOML_FILE);
++    let config_path = user_config_path(codex_home);
+     let raw = match tokio::fs::read_to_string(&config_path).await {
+         Ok(raw) => raw,
+         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+diff --git a/codex-rs/config/src/plugin_edit.rs b/codex-rs/config/src/plugin_edit.rs
+--- a/codex-rs/config/src/plugin_edit.rs
++++ b/codex-rs/config/src/plugin_edit.rs
+@@ -10,7 +10,9 @@
+ use toml_edit::Table as TomlTable;
+ use toml_edit::value;
+ 
++#[cfg(test)]
+ use crate::CONFIG_TOML_FILE;
++use crate::user_config_path;
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum PluginConfigEdit {
+@@ -55,7 +57,7 @@
+         return Ok(());
+     }
+ 
+-    let config_path = codex_home.join(CONFIG_TOML_FILE);
++    let config_path = user_config_path(codex_home);
+     let write_paths = resolve_symlink_write_paths(&config_path)?;
+     let mut doc = read_or_create_document(write_paths.read_path.as_deref())?;
+     let mut mutated = false;
+diff --git a/codex-rs/config/src/state.rs b/codex-rs/config/src/state.rs
+--- a/codex-rs/config/src/state.rs
++++ b/codex-rs/config/src/state.rs
+@@ -111,10 +111,7 @@
+     pub fn user_config_path(&self, codex_home: &Path) -> std::io::Result<AbsolutePathBuf> {
+         match self.user_config_path.as_ref() {
+             Some(path) => Ok(path.clone()),
+-            None => Ok(AbsolutePathBuf::resolve_path_against_base(
+-                crate::CONFIG_TOML_FILE,
+-                codex_home,
+-            )),
++            None => crate::base_user_config_path(codex_home),
+         }
+     }
+ }
+diff --git a/codex-rs/core/src/config/edit.rs b/codex-rs/core/src/config/edit.rs
+--- a/codex-rs/core/src/config/edit.rs
++++ b/codex-rs/core/src/config/edit.rs
+@@ -1,12 +1,14 @@
+ use crate::path_utils::resolve_symlink_write_paths;
+ use crate::path_utils::write_atomically;
+ use anyhow::Context;
++#[cfg(test)]
+ use codex_config::CONFIG_TOML_FILE;
+ use codex_config::is_structured_feature_path;
+ use codex_config::types::McpServerConfig;
+ use codex_config::types::ResumeCwdMode;
+ use codex_config::types::SessionPickerViewMode;
+ use codex_config::types::ToolSuggestDisabledTool;
++use codex_config::user_config_path;
+ use codex_features::FEATURES;
+ use codex_protocol::config_types::ServiceTier;
+ use codex_protocol::config_types::TrustLevel;
+@@ -747,7 +749,7 @@
+ 
+ /// Persist edits using a blocking strategy.
+ pub fn apply_blocking(codex_home: &Path, edits: &[ConfigEdit]) -> anyhow::Result<()> {
+-    let config_path = codex_home.join(CONFIG_TOML_FILE);
++    let config_path = user_config_path(codex_home);
+     apply_blocking_to_resolved_file(&config_path, edits)
+ }
+ 
+@@ -805,7 +807,7 @@
+ 
+ impl ConfigEditsBuilder {
+     pub fn new(codex_home: &Path) -> Self {
+-        Self::for_config_path(&codex_home.join(CONFIG_TOML_FILE))
++        Self::for_config_path(&user_config_path(codex_home))
+     }
+ 
+     pub fn for_config(config: &crate::config::Config) -> Self {
+@@ -813,7 +815,7 @@
+             .config_layer_stack
+             .get_user_config_file()
+             .map(codex_utils_absolute_path::AbsolutePathBuf::to_path_buf)
+-            .unwrap_or_else(|| config.codex_home.join(CONFIG_TOML_FILE).to_path_buf());
++            .unwrap_or_else(|| user_config_path(&config.codex_home));
+         Self::for_config_path(&config_path)
+     }
+ 
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -238,6 +238,7 @@
+ use crate::context_manager::ContextManager;
+ use crate::context_manager::HistoryReplacement;
+ use crate::thread_rollout_truncation::initial_history_has_prior_user_turns;
++#[cfg(test)]
+ use codex_config::CONFIG_TOML_FILE;
+ use codex_config::ConfigLayerSource;
+ use codex_config::types::McpServerConfig;
+@@ -2617,10 +2618,10 @@
+                     .collect::<Vec<_>>();
+                 let paths = if user_config_paths.is_empty() {
+                     vec![
+-                        state
+-                            .session_configuration
+-                            .codex_home
+-                            .join(CONFIG_TOML_FILE),
++                        codex_utils_absolute_path::AbsolutePathBuf::resolve_path_against_base(
++                            codex_config::user_config_path(&config.codex_home),
++                            &config.codex_home,
++                        ),
+                     ]
+                 } else {
+                     user_config_paths
+@@ -2652,7 +2653,11 @@
+                 };
+                 let user_config = match codex_config::loader::resolve_relative_paths_in_config_toml(
+                     user_config,
+-                    &config_dir,
++                    codex_config::cloudex_user_config_base_dir(
++                        &expected_config.codex_home,
++                        &config_toml_path,
++                    )
++                    .unwrap_or(&config_dir),
+                 ) {
+                     Ok(config) => config,
+                     Err(err) => {
+diff --git a/codex-rs/core/src/session/session.rs b/codex-rs/core/src/session/session.rs
+--- a/codex-rs/core/src/session/session.rs
++++ b/codex-rs/core/src/session/session.rs
+@@ -1375,7 +1375,7 @@
+                 });
+             }
+             let effective_config = config.config_layer_stack.effective_config();
+-            let config_path = config.codex_home.join(CONFIG_TOML_FILE);
++            let config_path = codex_config::user_config_path(&config.codex_home);
+             if let Some(event) = unstable_features_warning_event(
+                 effective_config
+                     .get("features")
+diff --git a/codex-rs/core-plugins/src/loader.rs b/codex-rs/core-plugins/src/loader.rs
+--- a/codex-rs/core-plugins/src/loader.rs
++++ b/codex-rs/core-plugins/src/loader.rs
+@@ -75,7 +75,6 @@
+ const DEFAULT_HOOKS_CONFIG_FILE: &str = "hooks/hooks.json";
+ const DEFAULT_MCP_CONFIG_FILE: &str = ".mcp.json";
+ const DEFAULT_APP_CONFIG_FILE: &str = ".app.json";
+-const CONFIG_TOML_FILE: &str = "config.toml";
+ const CURATED_PLUGIN_CACHE_VERSION_SHA_PREFIX_LEN: usize = 8;
+ const MAX_CONCURRENT_PLUGIN_LOADS: usize = 8;
+ 
+@@ -739,7 +738,7 @@
+     read_error_message: &str,
+     parse_error_message: &str,
+ ) -> HashMap<String, PluginConfig> {
+-    let config_path = codex_home.join(CONFIG_TOML_FILE);
++    let config_path = codex_config::user_config_path(codex_home);
+     let user_config = match fs::read_to_string(&config_path) {
+         Ok(user_config) => user_config,
+         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
+diff --git a/codex-rs/core-plugins/src/marketplace_add/metadata.rs b/codex-rs/core-plugins/src/marketplace_add/metadata.rs
+--- a/codex-rs/core-plugins/src/marketplace_add/metadata.rs
++++ b/codex-rs/core-plugins/src/marketplace_add/metadata.rs
+@@ -2,6 +2,7 @@
+ use super::source::MarketplaceSource;
+ use crate::installed_marketplaces::resolve_configured_marketplace_root;
+ use crate::marketplace::validate_marketplace_root;
++#[cfg(test)]
+ use codex_config::CONFIG_TOML_FILE;
+ use codex_config::MarketplaceConfigUpdate;
+ use codex_config::record_user_marketplace;
+@@ -53,7 +54,7 @@
+     install_root: &Path,
+     install_metadata: &MarketplaceInstallMetadata,
+ ) -> Result<Option<PathBuf>, MarketplaceAddError> {
+-    let config_path = codex_home.join(CONFIG_TOML_FILE);
++    let config_path = codex_config::user_config_path(codex_home);
+     let config = match fs::read_to_string(&config_path) {
+         Ok(config) => config,
+         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+@@ -96,7 +97,7 @@
+     install_root: &Path,
+     marketplace_name: &str,
+ ) -> Result<Option<PathBuf>, MarketplaceAddError> {
+-    let config_path = codex_home.join(CONFIG_TOML_FILE);
++    let config_path = codex_config::user_config_path(codex_home);
+     let config = match fs::read_to_string(&config_path) {
+         Ok(config) => config,
+         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+diff --git a/codex-rs/core-plugins/src/marketplace_remove.rs b/codex-rs/core-plugins/src/marketplace_remove.rs
+--- a/codex-rs/core-plugins/src/marketplace_remove.rs
++++ b/codex-rs/core-plugins/src/marketplace_remove.rs
+@@ -57,7 +57,10 @@
+ 
+     // Removing a user override must not delete a snapshot still referenced by
+     // another enabled layer, including a lower-precedence layer it shadows.
+-    let user_config_file = AbsolutePathBuf::resolve_path_against_base(CONFIG_TOML_FILE, codex_home);
++    let user_config_file = AbsolutePathBuf::resolve_path_against_base(
++        codex_config::user_config_path(codex_home),
++        codex_home,
++    );
+     if let Some(layer) = config_layer_stack.layers_high_to_low().find(|layer| {
+         !matches!(
+             &layer.name,
+diff --git a/codex-rs/external-agent-migration/src/detect/mod.rs b/codex-rs/external-agent-migration/src/detect/mod.rs
+--- a/codex-rs/external-agent-migration/src/detect/mod.rs
++++ b/codex-rs/external-agent-migration/src/detect/mod.rs
+@@ -86,7 +86,7 @@
+         let source_settings = self.source_settings(scope);
+         let settings = self.effective_source_settings(scope)?;
+         let target_config = repo_root.map_or_else(
+-            || self.codex_home.join("config.toml"),
++            || codex_config::user_config_path(&self.codex_home),
+             |repo_root| repo_root.join(".codex").join("config.toml"),
+         );
+         if let Some(settings) = settings.as_ref() {
+@@ -307,7 +307,7 @@
+             let sources = self.home_agents_md_sources()?;
+             (!sources.is_empty())
+                 .then(|| InstructionSourceGroup {
+-                    scope: self.codex_home.clone(),
++                    scope: codex_config::user_config_dir(&self.codex_home),
+                     sources,
+                 })
+                 .into_iter()
+diff --git a/codex-rs/external-agent-migration/src/service.rs b/codex-rs/external-agent-migration/src/service.rs
+--- a/codex-rs/external-agent-migration/src/service.rs
++++ b/codex-rs/external-agent-migration/src/service.rs
+@@ -576,7 +576,7 @@
+         };
+         let source_settings = self.source_settings(&scope);
+         let target_config = match &scope {
+-            MigrationScope::Home => self.codex_home.join("config.toml"),
++            MigrationScope::Home => codex_config::user_config_path(&self.codex_home),
+             MigrationScope::Repository { root } => root.join(".codex").join("config.toml"),
+         };
+         let Some(settings) = self.effective_source_settings(&scope)? else {
+@@ -624,7 +624,7 @@
+             return Ok(Vec::new());
+         };
+         let target_config = match &scope {
+-            MigrationScope::Home => self.codex_home.join("config.toml"),
++            MigrationScope::Home => codex_config::user_config_path(&self.codex_home),
+             MigrationScope::Repository { root } => root.join(".codex").join("config.toml"),
+         };
+         let settings = self.effective_source_settings(&scope)?;
+@@ -798,7 +798,10 @@
+                 if source_agents_md.is_empty() {
+                     return Ok(None);
+                 }
+-                (source_agents_md, self.codex_home.join("AGENTS.md"))
++                (
++                    source_agents_md,
++                    codex_config::user_config_dir(&self.codex_home).join("AGENTS.md"),
++                )
+             }
+         };
+         if !is_missing_or_empty_text_file(&target_agents_md)? {
+diff --git a/codex-rs/utils/absolute-path/src/lib.rs b/codex-rs/utils/absolute-path/src/lib.rs
+--- a/codex-rs/utils/absolute-path/src/lib.rs
++++ b/codex-rs/utils/absolute-path/src/lib.rs
+@@ -13,6 +13,17 @@
+ 
+ mod absolutize;
+ mod system_aliases;
++
++pub const CLOUDEX_STARTUP_DIR_ENV: &str = "CODEX_CLOUDEX_STARTUP_DIR";
++
++/// Cloudex's launch-specific inputs live alongside, not in place of, Codex state.
++pub fn cloudex_startup_dir(codex_home: &Path) -> Option<AbsolutePathBuf> {
++    let path =
++        AbsolutePathBuf::from_absolute_path_checked(std::env::var_os(CLOUDEX_STARTUP_DIR_ENV)?)
++            .ok()?;
++    // Do not reuse the caller's snapshot for a different home or a project config.
++    (path.as_path().parent()? == codex_home.join(".cloudex-startup").as_path()).then_some(path)
++}
+ 
+ /// A path that is guaranteed to be absolute and normalized (though it is not
+ /// guaranteed to be canonicalized or exist on the filesystem).

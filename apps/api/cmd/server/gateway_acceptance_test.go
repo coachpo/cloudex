@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/aes"
@@ -85,7 +84,7 @@ func TestPinnedCodexGatewayMatrix(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) { runGatewayCase(t, tc, client) })
 			}
 			t.Run("chatgpt-startup-settings", func(t *testing.T) {
-				runGatewayCase(t, startupSettingsCase(t), client)
+				runGatewayCase(t, startupSettingsCase(t, client), client)
 			})
 		})
 	}
@@ -98,6 +97,9 @@ func TestPinnedCodexGatewayMatrix(t *testing.T) {
 				runGatewayCase(t, acceptanceCase{
 					channel: codexupstream.ChannelCodex, expectedTransport: "ws", interactive: true,
 				}, dockerClient)
+			})
+			t.Run("chatgpt-startup-settings", func(t *testing.T) {
+				runGatewayCase(t, startupSettingsCase(t, dockerClient), dockerClient)
 			})
 		})
 	}
@@ -135,11 +137,15 @@ type acceptanceCommands struct {
 	make, tty    func(...string) *exec.Cmd
 }
 
-func startupSettingsCase(t *testing.T) acceptanceCase {
+func startupSettingsCase(t *testing.T, client acceptanceClient) acceptanceCase {
 	t.Helper()
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Fatal("the startup settings case requires Python 3.11 or newer on PATH")
+	python := "/usr/bin/python3"
+	if client.gatewayHost == "" {
+		var err error
+		python, err = exec.LookPath("python3")
+		if err != nil {
+			t.Fatal("the startup settings case requires Python 3.11 or newer on PATH")
+		}
 	}
 	const agents = "# Fixture instructions\n\nAlways report CLOUDEX_GLOBAL_AGENTS.\n"
 	const mcp = `import json
@@ -180,13 +186,15 @@ args = ["-c", '''
 		channel: codexupstream.ChannelChatGPT, expectedTransport: "ws",
 		startupSettings: &store.CodexSettings{ConfigTOML: config, AgentsMD: agents},
 		fault: fixtureFault{onFirstGeneration: func(body fixtureResponseRequest) {
-			var instructionsVisible, toolVisible bool
+			var instructionsVisible, toolVisible, wrongInstructions bool
 			for _, item := range body.Input {
 				instructionsVisible = instructionsVisible || bytes.Contains(item.Content, []byte("CLOUDEX_GLOBAL_AGENTS"))
 				toolVisible = toolVisible || item.Type == "additional_tools" && bytes.Contains(item.Tools, []byte("fixture_ping"))
+				wrongInstructions = wrongInstructions || bytes.Contains(item.Content, []byte("CLOUDEX_NEW_AGENTS")) ||
+					bytes.Contains(item.Content, []byte("CLOUDEX_LEGACY_AGENTS"))
 			}
-			if !instructionsVisible || !toolVisible {
-				t.Errorf("ChatGPT upstream did not receive global instructions and the MCP tool: instructions=%t tool=%t", instructionsVisible, toolVisible)
+			if !instructionsVisible || !toolVisible || wrongInstructions {
+				t.Errorf("ChatGPT upstream received the wrong startup settings: instructions=%t tool=%t other instructions=%t", instructionsVisible, toolVisible, wrongInstructions)
 				return
 			}
 			t.Log("ChatGPT WS received global AGENTS.md and fixture_ping in additional_tools")
@@ -254,7 +262,11 @@ func runGatewayCase(t *testing.T, tc acceptanceCase, client acceptanceClient) {
 	}
 
 	var commands acceptanceCommands
-	var checkStartupFiles func()
+	var saveSettings func(store.CodexSettings)
+	if tc.startupSettings != nil {
+		saveSettings = acceptanceSettingsWriter(t, ctx, gateway, origin)
+		saveSettings(*tc.startupSettings)
+	}
 	if client.gatewayHost == "" {
 		info := runtime.Container{ID: "synthetic-container", State: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 		workspace = finishAcceptanceWorkspace(t, ctx, db, op, info)
@@ -265,23 +277,16 @@ func runGatewayCase(t *testing.T, tc acceptanceCase, client acceptanceClient) {
 		if tc.startupSettings == nil {
 			commands = prepareNativeCodex(t, ctx, installed.token, origin, trust, base, fake.model, client.bin, tlsServer.Client())
 		} else {
-			save := acceptanceSettingsWriter(t, ctx, gateway, origin)
-			save(*tc.startupSettings)
 			var codexHome string
 			commands, codexHome = prepareNativeLauncher(t, ctx, installed, origin, trust, base, client.bin)
-			checkStartupFiles = func() {
-				assertAcceptanceFile(t, filepath.Join(codexHome, "config.toml"), tc.startupSettings.ConfigTOML)
-				assertAcceptanceFile(t, filepath.Join(codexHome, "AGENTS.md"), tc.startupSettings.AgentsMD)
-
-				save(store.CodexSettings{})
-				if output, err := commands.make("mcp", "list", "--json").CombinedOutput(); err != nil {
-					t.Fatalf("restart after clearing settings: %v\n%s", err, output)
-				}
-				assertAcceptanceFile(t, filepath.Join(codexHome, "config.toml"), "")
-				if _, err := os.Stat(filepath.Join(codexHome, "AGENTS.md")); !os.IsNotExist(err) {
-					t.Fatalf("cleared AGENTS.md should be absent: %v", err)
-				}
+			// A container that already launched an older client can have
+			// these files beside its real conversation history.
+			if err := os.MkdirAll(codexHome, 0700); err != nil {
+				t.Fatal(err)
 			}
+			writeAcceptanceFile(t, filepath.Join(codexHome, "config.toml"), []byte("model_context_window = 49152\n"))
+			writeAcceptanceFile(t, filepath.Join(codexHome, "AGENTS.md"), []byte("CLOUDEX_LEGACY_AGENTS\n"))
+			writeAcceptanceFile(t, filepath.Join(codexHome, ".env"), []byte("CODEX_CLOUDEX_STARTUP_DIR=/stale-snapshot\n"))
 		}
 	} else {
 		commands = prepareContainerCodex(t, ctx, db, op, workspace, service, trust, client.gatewayHost)
@@ -294,15 +299,14 @@ func runGatewayCase(t *testing.T, tc acceptanceCase, client acceptanceClient) {
 		t.Fatalf("expected Codex CLI %s, got %q (%v)", client.version, version, err)
 	}
 	switch {
+	case tc.startupSettings != nil:
+		runAcceptanceStartupSnapshots(t, commands, fake.model, saveSettings)
 	case tc.appServer:
 		runAcceptanceAppServer(t, commands, fake.model)
 	case tc.interactive:
 		runAcceptanceInteractive(t, commands)
 	default:
 		runAcceptanceExec(t, commands, tc.forceSSE, unknown, tc.fault.compactMidTurn)
-	}
-	if checkStartupFiles != nil {
-		checkStartupFiles()
 	}
 	catalogs, upgrades, titles, rounds := fake.snapshot()
 	if other.requests.Load() != 0 {
@@ -313,7 +317,10 @@ func runGatewayCase(t *testing.T, tc acceptanceCase, client acceptanceClient) {
 	if tc.fault.compactMidTurn {
 		expectedUpgrades = 2
 	}
-	if catalogs == 0 || tc.forceSSE && upgrades != 0 || !tc.forceSSE && !tc.interactive && upgrades != expectedUpgrades ||
+	// thread/resume can prewarm an additional socket in the second App Server.
+	// The round checks below still require exactly the original generation chain.
+	snapshotResumePrewarm := tc.startupSettings != nil && upgrades == expectedUpgrades+1
+	if catalogs == 0 || tc.forceSSE && upgrades != 0 || !tc.forceSSE && !tc.interactive && upgrades != expectedUpgrades && !snapshotResumePrewarm ||
 		tc.interactive && (upgrades < 1 || upgrades > 2) ||
 		titles > 1 || titles > 0 && !tc.interactive {
 		t.Fatalf("catalog and Upgrade observations: catalog=%d Upgrade=%d title=%d", catalogs, upgrades, titles)
@@ -569,17 +576,6 @@ launcher.main(sys.argv[4:])
 	}}, home
 }
 
-func assertAcceptanceFile(t *testing.T, path, want string) {
-	t.Helper()
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != want {
-		t.Fatalf("%s did not preserve the saved settings verbatim", filepath.Base(path))
-	}
-}
-
 func prepareNativeCodex(t *testing.T, ctx context.Context, token, origin string, trust []byte, base, model, bin string, client *http.Client) acceptanceCommands {
 	t.Helper()
 	envHome := filepath.Join(base, "codex-home")
@@ -807,96 +803,9 @@ func runAcceptanceInteractive(t *testing.T, commands acceptanceCommands) {
 
 func runAcceptanceAppServer(t *testing.T, commands acceptanceCommands, model string) {
 	t.Helper()
-	cmd := commands.make("app-server")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = stdin.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}()
-	in := json.NewEncoder(stdin)
-	out := bufio.NewScanner(stdout)
-	out.Buffer(make([]byte, 65536), 4<<20)
-	send := func(id int, method string, params any) {
-		event := map[string]any{"method": method}
-		if id != 0 {
-			event["id"] = id
-		}
-		if params != nil {
-			event["params"] = params
-		}
-		if err := in.Encode(event); err != nil {
-			t.Fatalf("app-server %s: %v", method, err)
-		}
-	}
-	type reply struct {
-		ID                    int
-		Method                string
-		Result, Error, Params json.RawMessage
-	}
-	next := func() reply {
-		if !out.Scan() {
-			_ = cmd.Wait()
-			t.Fatalf("app-server stream closed: %v\n%s", out.Err(), stderr.String())
-		}
-		var e reply
-		if err := json.Unmarshal(out.Bytes(), &e); err != nil {
-			t.Fatalf("app-server invalid JSON-RPC: %v", err)
-		}
-		return e
-	}
-	wait := func(id int) json.RawMessage {
-		for {
-			e := next()
-			if e.ID == id {
-				if len(e.Error) != 0 {
-					t.Fatalf("app-server request %d: %s", id, e.Error)
-				}
-				return e.Result
-			}
-		}
-	}
-	send(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "cloudex_test", "version": "1.0.0"}})
-	wait(1)
-	send(0, "initialized", nil)
-	send(2, "thread/start", map[string]any{"model": model, "cwd": commands.cwd, "approvalPolicy": "never", "sandbox": commands.sandbox})
-	var started struct{ Thread struct{ ID string } }
-	if err := json.Unmarshal(wait(2), &started); err != nil || started.Thread.ID == "" {
-		t.Fatalf("app-server did not provide a thread: %v", err)
-	}
-	send(3, "turn/start", map[string]any{
-		"threadId": started.Thread.ID,
-		"input":    []map[string]any{{"type": "text", "text": "Call the fixture tools and report their result.", "text_elements": []any{}}},
-	})
-	message := false
-	for {
-		e := next()
-		if e.ID == 3 && len(e.Error) != 0 {
-			t.Fatalf("app-server turn failed to start: %s", e.Error)
-		}
-		if e.Method == "item/completed" && bytes.Contains(e.Params, []byte(fixtureSuccess)) {
-			message = true
-		}
-		if e.Method == "turn/completed" {
-			var status struct{ Turn struct{ Status string } }
-			if err := json.Unmarshal(e.Params, &status); err != nil || status.Turn.Status != "completed" || !message {
-				t.Fatalf("app-server completed without the expected result: %s", e.Params)
-			}
-			return
-		}
-	}
+	server := startAcceptanceAppServer(t, commands)
+	server.runTurn(server.startThread(model))
+	server.close()
 }
 
 func makeAcceptanceTLS(t *testing.T, gatewayHost string) (*httptest.Server, string, []byte) {

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Launch Codex with this Workspace's gateway and a grant-specific home."""
 
-from fcntl import LOCK_EX, flock
 import hashlib
 from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import sys
 import tempfile
 import tomllib
@@ -112,20 +112,20 @@ def atomic_write(target, data):
             path.unlink(missing_ok=True)
 
 
-def apply_startup_settings(home, base, token):
-    home.mkdir(parents=True, exist_ok=True)
-    # Launches in the same grant share these files. Fetch inside the lock so
-    # a delayed launch cannot install an older pair after a newer one.
-    with (home / ".startup-settings.lock").open("a") as lock:
-        flock(lock, LOCK_EX)
-        config_toml, agents_md, config = load_settings(base, token) if token is not None else ("", "", {})
-        atomic_write(home / "config.toml", config_toml.encode())
-        agents = home / "AGENTS.md"
+def startup_snapshot(home, config_toml, agents_md):
+    root = home / ".cloudex-startup"
+    root.mkdir(parents=True, exist_ok=True)
+    snapshot = Path(tempfile.mkdtemp(dir=root)).resolve()
+    try:
+        # Codex can reload these files after startup. Do not share a writable
+        # settings directory between launches, even for the same grant.
+        (snapshot / "config.toml").write_bytes(config_toml.encode())
         if agents_md:
-            atomic_write(agents, agents_md.encode())
-        else:
-            agents.unlink(missing_ok=True)
-    return config
+            (snapshot / "AGENTS.md").write_bytes(agents_md.encode())
+        return snapshot
+    except OSError:
+        shutil.rmtree(snapshot)
+        raise
 
 
 def configure(args):
@@ -138,7 +138,7 @@ def configure(args):
         catalog, slugs = load_catalog(base, token)
         namespace = f"{credential['grant_id']}-g{credential['grant_epoch']:d}"
         home = root / namespace
-        config = apply_startup_settings(home, base, token)
+        config_toml, agents_md, config = load_settings(base, token)
         note = "Check the Workspace's Cloudex authorization binding."
     except GatewayUnavailable as error:
         if not args or args[0] != "app-server":
@@ -148,7 +148,7 @@ def configure(args):
         print(error, file=sys.stderr)
         base, token = "https://127.0.0.1:1/g/v1", None
         home = root / "unavailable"
-        config = apply_startup_settings(home, base, token)
+        config_toml, agents_md, config = "", "", {}
         note = str(error)
 
     def quote(value):
@@ -185,14 +185,21 @@ def configure(args):
         env.pop(name, None)
     env["CODEX_HOME"] = str(home)
     env["CLOUDEX_GATEWAY_RUN_ID"] = secrets.token_hex(16)
-    if token is not None:
-        path = home / ("models-" + hashlib.sha256(catalog).hexdigest() + ".json")
-        atomic_write(path, catalog)
-        preferred = config.get("model")
-        model = preferred if preferred in slugs else slugs[0]
-        overrides.extend(["-c", "model_catalog_json=" + quote(str(path)), "-c", "model=" + quote(model)])
-        env["CLOUDEX_GATEWAY_TOKEN"] = token
-    os.execve(CODEX, [CODEX, *overrides, *args], env)
+    snapshot = startup_snapshot(home, config_toml, agents_md)
+    # Codex protects CODEX_* variables from overrides in CODEX_HOME/.env.
+    env["CODEX_CLOUDEX_STARTUP_DIR"] = str(snapshot)
+    try:
+        if token is not None:
+            path = home / ("models-" + hashlib.sha256(catalog).hexdigest() + ".json")
+            atomic_write(path, catalog)
+            preferred = config.get("model")
+            model = preferred if preferred in slugs else slugs[0]
+            overrides.extend(["-c", "model_catalog_json=" + quote(str(path)), "-c", "model=" + quote(model)])
+            env["CLOUDEX_GATEWAY_TOKEN"] = token
+        os.execve(CODEX, [CODEX, *overrides, *args], env)
+    except OSError:
+        shutil.rmtree(snapshot)
+        raise
 
 
 def main(args):

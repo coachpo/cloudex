@@ -192,8 +192,8 @@ func (g *gatewayTransport) openSSE(w http.ResponseWriter, r *http.Request, a *Ad
 		if valid {
 			kind = progress.observe(event.data, event.kind)
 		}
-		if eventKind == "response.completed" && kind == "" {
-			// Neither record nor forward a completion without a response ID.
+		if eventKind == "response.completed" && !progress.terminal {
+			// Do not forward a completion the gateway could not validate.
 			return nil
 		}
 		data := event.data

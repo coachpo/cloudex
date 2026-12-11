@@ -17,7 +17,7 @@
 
 推送 `v*` Git 标签发布预构建镜像。`ghcr.io/coachpo` 下的各镜像使用相同的 Cloudex 发布标签，镜像名称、平台和标签规则见[镜像发布工作流](../.github/workflows/docker-images.yml)。
 
-升级 Codex 时同步修改 `docker/Dockerfile.workspace` 的 `CODEX_VERSION` 和 `CodexClientVersion`，并用上游对应版本的 `codex-rs/core/config.schema.json` 替换 `apps/api/internal/codexconfig/schema/<版本>.json`。发布检查验证版本一致性及配置保存回归。[候选镜像验收](codex-gateway-e2e.md#镜像与分机验证) · [启动配置验收](codex-gateway-e2e.md#codex-启动配置)
+升级 Codex 时，同步更新[工作镜像](../docker/Dockerfile.workspace)的官方源码与包版本、[启动快照补丁](../docker/codex-startup-snapshot.patch)、`CodexClientVersion` 和对应的配置 schema。发布检查验证版本一致性、并发启动快照及同授权旧会话恢复。[候选镜像验收](codex-gateway-e2e.md#镜像与分机验证) · [启动配置验收](codex-gateway-e2e.md#codex-启动配置)
 
 ### 默认工作镜像
 
@@ -73,7 +73,7 @@ codex exec --skip-git-repo-check --json 'Return CLOUDEX_OK.'
 
 保存时按固定版 Codex 的配置 schema 检查字段和值。控制台报出字段时，按对应版本的配置说明修改后重试。依赖工作区文件或外部服务的设置由客户端启动时检查。
 
-Codex 或 Codex Desktop 写入 `CODEX_HOME/config.toml` 的内容会在下一次启动时被控制台保存的内容覆盖。需要信任项目时，把信任配置保存到控制台的 `config.toml`。
+客户端对本次启动配置的编辑不会写回控制台，也不会被后续启动继承。要在新会话中信任项目，把信任配置保存到控制台的 `config.toml`。
 
 ```toml
 [projects."/workspace/project"]

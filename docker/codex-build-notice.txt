@@ -1,0 +1,6 @@
+Cloudex builds a modified Codex CLI from OpenAI's Codex 0.172.0 source:
+https://github.com/openai/codex/tree/3d86e43b075adeba2193ec5c22ac92f55afd82e6
+
+Cloudex's modification allows a launch to read its own config.toml and AGENTS.md
+without changing the Codex home that owns its session history. The modification
+is provided in codex-startup-snapshot.patch alongside this notice.

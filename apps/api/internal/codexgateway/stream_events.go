@@ -48,6 +48,15 @@ func (p *responseProgress) observe(data []byte, name string) string {
 		} `json:"response"`
 	}
 	if json.Unmarshal(data, &event) != nil {
+		// Identify a completion claim independently of its malformed payload
+		// so the transport can discard it without acknowledging the response.
+		var envelope struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(data, &envelope) == nil &&
+			(envelope.Type == "response.completed" || envelope.Type == "" && name == "response.completed") {
+			return "response.completed"
+		}
 		return ""
 	}
 	if event.Type == "" {

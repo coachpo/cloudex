@@ -1247,6 +1247,60 @@ func TestGatewayRedactsCredentialFromStreamingEvents(t *testing.T) {
 	})
 }
 
+func TestGatewayOnlyForwardsValidatedCompletion(t *testing.T) {
+	const malformed = `{"response":{"id":"resp_unverified","usage":{"output_tokens":"unknown"}},"type":"response.completed"}`
+	upstream := transportCatalog(t, "chatgpt", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n", malformed, transportTerminal)
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("accept fixture WebSocket: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			t.Errorf("read fixture generation: %v", err)
+			return
+		}
+		for _, event := range []string{malformed, transportTerminal} {
+			if err := conn.Write(r.Context(), websocket.MessageText, []byte(event)); err != nil {
+				t.Errorf("write fixture event: %v", err)
+				return
+			}
+		}
+	})
+	adapter := transportAdapter(t, "chatgpt", upstream.URL, upstream.Client())
+	f := newTransportFixture(t, adapter)
+	grant := f.grant(adapter)
+	t.Run("sse", func(t *testing.T) {
+		_, token := f.workspace("validated-completion-sse", grant)
+		response, body := f.sse(token, transportInput)
+		if response.StatusCode != http.StatusOK || body != "data: "+transportTerminal+"\n\n" {
+			t.Fatalf("expected only the validated SSE completion: status=%d body=%s", response.StatusCode, body)
+		}
+	})
+	t.Run("ws", func(t *testing.T) {
+		_, token := f.workspace("validated-completion-ws", grant)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		conn, _, err := f.ws(ctx, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.CloseNow()
+		if err := conn.Write(ctx, websocket.MessageText, transportGenerate(transportInput)); err != nil {
+			t.Fatal(err)
+		}
+		_, body, err := conn.Read(ctx)
+		if err != nil || string(body) != transportTerminal {
+			t.Fatalf("expected only the validated WebSocket completion: %q, %v", body, err)
+		}
+	})
+}
+
 func TestGatewayWebSocketContinuationStaysInItsThread(t *testing.T) {
 	var submitted atomic.Int32
 	upstream := transportCatalog(t, "codex", func(w http.ResponseWriter, r *http.Request) {

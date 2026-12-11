@@ -19,7 +19,7 @@ Cloudex 由同一个 Go 控制面持有上游授权，并向工作容器提供 R
 
 ## 启动配置
 
-每次启动时，启动器先用实例凭据读取当前授权的模型目录，再从 `GET /g/v1/codex-settings` 获取控制台保存的两份全局文件。启动器在当前授权代次的 `CODEX_HOME` 原样写入 `config.toml` 与非空的 `AGENTS.md`。清除配置后，启动器写入空的 `config.toml` 并删除原有的 `AGENTS.md`。
+每次启动时，启动器先用实例凭据读取当前授权的模型目录，再从 `GET /g/v1/codex-settings` 一次取得控制台保存的两份全局文件。补丁版客户端从该次启动专用的快照读取原文 `config.toml` 与非空的 `AGENTS.md`。清除设置后，新启动读取空配置且不加载旧的全局指令；已运行的进程仍使用各自的快照。快照随容器丢弃，同一授权代次的会话历史仍保存在原 `CODEX_HOME`。
 
 管理员在 `config.toml` 指定的 `model` 如在当前目录中，就作为默认模型，否则取目录第一项。启动器保留管理员的环境过滤规则，并在 `shell_environment_policy.exclude` 或 `shell_environment_policy.filters` 中排除 `CLOUDEX_GATEWAY_TOKEN`。未绑定 Workspace 的 App Server 可在无管理员配置、无实例凭据的情况下建立协议连接。[设置接口](api.md#codex-启动配置) · [运维](operations.md#配置-codex-启动文件) · [ADR 0008](adr/0008-codex-startup-settings.md)
 

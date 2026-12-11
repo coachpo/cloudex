@@ -4,7 +4,7 @@
 
 ## 固定客户端与受控上游
 
-从 `apps/api` 运行下列测试。二进制应来自官方固定版发行。测试使用隔离的临时 home、合成授权和本地假上游。[固定客户端验收源码](../apps/api/cmd/server/gateway_acceptance_test.go) · [Codex 发行](https://github.com/openai/codex/releases)
+从 `apps/api` 运行下列测试。使用固定版 Codex 源码构建的[补丁版](../docker/codex-startup-snapshot.patch)，尤其是启动配置场景。测试使用隔离的临时 home、合成授权和本地假上游。[固定客户端验收源码](../apps/api/cmd/server/gateway_acceptance_test.go) · [Codex 发行](https://github.com/openai/codex/releases)
 
 ```sh
 CLOUDEX_TEST_CODEX_BIN=/absolute/path/to/codex go test -count=1 -v ./cmd/server -run '^TestPinnedCodexGatewayMatrix$/native'
@@ -24,6 +24,7 @@ CLOUDEX_TEST_CODEX_BIN=/absolute/path/to/codex go test -count=1 -v ./cmd/server 
 | 生成前拒绝 Upgrade | 假上游只收到一次握手，返回 `426` 或 ChatGPT 专用的 `403 subscription_sharing_route_not_supported` 后，收到同一授权同一模型的 SSE。WS 未收到生成。 |
 | SSE 上游省略媒体类型 | 省略 `Content-Type` 的 CR 和 BOM 流以 `text/event-stream` 转发。固定客户端核对同一身份下的两次工具往返和终态。 |
 | 生成已送达后断流、丢失终态和控制面退出 | 原运行的自动重连或 SSE 重试遭拒。假上游看到的生成次数仍为一次。 |
+| 收到格式错误的 `response.completed` 后再收到有效完成事件 | WebSocket 和 SSE 均只转发有效的完成事件，控制面按有效响应 ID 确认完成。[协议回归](../apps/api/internal/codexgateway/transport_test.go) |
 | 同一轮工具往返中触发自动压缩，两渠道各测 WS 与强制 SSE | 首次生成的 usage 超过客户端的自动压缩阈值。压缩请求带回工具结果并完成，下一上下文窗口的续写恰好送达假上游一次，最终 `response.completed`。WS 在新窗口重新握手一次。 |
 | W1/W2 共享 A，另加 B | W1/W2 并发只兑换一次 A，B 独立可用，添加 B 不影响原绑定或流。 |
 | 刷新落库前退出；重授权后旧刷新回包 | 未确认的兑换阻止再次使用旧 refresh token，迟到结果不能修改新授权。已明确临时失败与明确永久失效分别校验。 |
@@ -33,7 +34,13 @@ CLOUDEX_TEST_CODEX_BIN=/absolute/path/to/codex go test -count=1 -v ./cmd/server 
 
 ### Codex 启动配置
 
-本机场景 `native/chatgpt-startup-settings` 需要 PATH 上的 Python 3.11 或更新版本。通过管理员 API 保存含 MCP 服务器的 `config.toml` 和全局 `AGENTS.md`，用仓库的启动器运行固定版 Codex。两份文件须按原文落盘，ChatGPT 假上游的首个生成请求须含全局指令及编码为 `additional_tools` 的 MCP 工具。清空设置后再次启动须写入空配置，并移除原指令文件。
+`native/chatgpt-startup-settings` 和 `docker/chatgpt-startup-settings` 使用同一授权启动两个 App Server，在两次启动之间保存新版配置和指令。两个 App Server 返回各自的配置；旧进程在新进程启动后首次推理，假上游仍收到旧版全局指令以及编码为 `additional_tools` 的 MCP 工具。通过旧进程编辑配置时，新进程的配置不变，并能恢复同一个命名会话及已保存的轮次。另检查固定客户端组装的模型输入：保存新版后只加载新版指令，清空后不继承旧指令。本机夹具需要 PATH 上的 Python 3.11 或更新版本。
+
+启动器并发回归可单独运行，无需客户端二进制或 Docker：
+
+```sh
+python3 -B -m unittest discover -s docker -p 'test_workspace_codex.py' -v
+```
 
 ### 换回原授权的受控回归
 
@@ -140,6 +147,10 @@ DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
 | [真实账号验收](#真实账号验收)：Sign in with Codex 的同轮自动压缩 | 本地 Colima Docker 的 Compose 部署，Workspace 镜像 `cloudex/workspace:codex-0.172.0`，`codex-cli 0.172.0`，`gpt-6.2-sol` | `44ae2fa85e1349da6cb237983bcc4d0904230af4` | WS 与强制 SSE 均通过，明细见[真实账号执行记录](#真实账号执行记录)。没有可用的 Sign in with ChatGPT 授权，该渠道未覆盖。 |
 
 ### 受控执行记录
+
+2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在独立 Colima Docker 29.5.2 上从固定源码构建 Linux ARM64 补丁镜像。候选镜像通过 `TestPinnedCodexGatewayMatrix/docker` 的 17 项验收及 `TestGatewayCredentialHostRoutes` 的 Agent mTLS 和 SSH 直连两项。启动配置场景确认了并发快照、进程内配置编辑的隔离、清空后的指令，以及恢复同一授权的命名会话及已保存轮次。未运行 Linux AMD64、真实账号或默认沙箱场景。
+
+2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，使用本机 `codex-cli 0.172.0` 与回环假上游运行 `TestPinnedCodexGatewayMatrix/native`，16 项通过，覆盖双渠道 WS/SSE、断流、终态丢失、自动压缩及启动配置。另用 `TestGatewayOnlyForwardsValidatedCompletion` 确认 WS/SSE 不交付格式错误的完成事件。本轮未运行 Docker 或真实账号场景。
 
 隔离 Colima Docker 内的工作镜像运行 `codex-cli 0.172.0`，Docker 矩阵 10 项通过。Docker 客户端经真实 tmpfs 安装和 `codex` 启动器，通过 TLS 连接宿主上的 Go 路由。假上游记录如下。[客户端验收源码](../apps/api/cmd/server/gateway_acceptance_test.go)
 
