@@ -16,4 +16,6 @@ X11Forwarding no
 AllowTcpForwarding local
 AllowStreamLocalForwarding local
 PermitUserEnvironment no
+# Without PAM no locale is set, and sessions would run in the POSIX locale.
+SetEnv LANG=C.UTF-8
 Subsystem sftp internal-sftp

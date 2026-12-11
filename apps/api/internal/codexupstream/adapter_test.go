@@ -83,11 +83,18 @@ func (k testKey) jwks(w http.ResponseWriter) {
 }
 
 func (k testKey) token(issuer, audience, subject, nonce, user, workspace string) string {
+	return k.tokenNotBefore(0, issuer, audience, subject, nonce, user, workspace)
+}
+
+func (k testKey) tokenNotBefore(notBefore int64, issuer, audience, subject, nonce, user, workspace string) string {
 	encoding := base64.RawURLEncoding
 	header := encoding.EncodeToString([]byte(`{"alg":"RS256","kid":"one"}`))
 	claims := map[string]any{
 		"iss": issuer, "aud": audience, "sub": subject, "exp": time.Now().Add(time.Hour).Unix(), "nonce": nonce,
 		"name": "Admin", "email": "same@example.invalid", "email_verified": true,
+	}
+	if notBefore != 0 {
+		claims["nbf"] = notBefore
 	}
 	if user != "" {
 		claims["https://api.openai.com/auth"] = map[string]string{"chatgpt_user_id": user, "chatgpt_account_id": workspace}
@@ -176,7 +183,14 @@ func TestChannelOAuthContracts(t *testing.T) {
 					if r.Form.Get("code") == "bad-nonce" {
 						responseNonce = "different-nonce"
 					}
-					idToken := key.token(base, clientID, subject, responseNonce, userID, accountID)
+					var notBefore int64
+					switch r.Form.Get("code") {
+					case "issuer-clock-ahead":
+						notBefore = time.Now().Add(30 * time.Second).Unix()
+					case "not-yet-valid":
+						notBefore = time.Now().Add(10 * time.Minute).Unix()
+					}
+					idToken := key.tokenNotBefore(notBefore, base, clientID, subject, responseNonce, userID, accountID)
 					if r.Form.Get("code") == "bad-signature" {
 						headerAndClaims, sig, _ := strings.Cut(idToken, ".")
 						claims, sig, _ := strings.Cut(sig, ".")
@@ -188,7 +202,7 @@ func TestChannelOAuthContracts(t *testing.T) {
 					}
 					payload := map[string]any{
 						"id_token":      idToken,
-						"access_token":  key.token(base, audience, subject, "", userID, accountID),
+						"access_token":  key.tokenNotBefore(notBefore, base, audience, subject, "", userID, accountID),
 						"refresh_token": "original-refresh", "expires_in": 3600, "token_type": "Bearer",
 					}
 					if channel == ChannelChatGPT {
@@ -267,6 +281,12 @@ func TestChannelOAuthContracts(t *testing.T) {
 			}
 			if _, err := client.Exchange(ctx, "bad-signature", "verifier", testRedirect, nonce, callbackID, Grant{}); errorCode(err) != "invalid_upstream_response" {
 				t.Fatalf("invalid signature accepted: %v", err)
+			}
+			if _, err := client.Exchange(ctx, "issuer-clock-ahead", "verifier", testRedirect, nonce, callbackID, Grant{}); err != nil {
+				t.Fatalf("tokens from an issuer whose clock is slightly ahead were rejected: %v", err)
+			}
+			if _, err := client.Exchange(ctx, "not-yet-valid", "verifier", testRedirect, nonce, callbackID, Grant{}); err == nil {
+				t.Fatal("tokens that become valid in ten minutes were accepted")
 			}
 			if channel == ChannelCodex {
 				if _, err := client.Exchange(ctx, "other-workspace", "verifier", testRedirect, nonce, "", grant); errorCode(err) != "identity_mismatch" {

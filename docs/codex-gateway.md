@@ -9,7 +9,7 @@ Cloudex 由同一个 Go 控制面持有上游授权，并向工作容器提供 R
 | 应用注册 | 固定版本的 Codex 第一方 client ID。Cloudex 在授权参数中标识自身。 | 公开 plan usage 动态注册，以安装级 `ext_agent_host_id` 标识长期持有凭据的一方。首次回调提供 issued client ID，重授权复用它。 |
 | 授权和换码 | `/oauth/authorize` 与 `/oauth/token`。PKCE S256、一次性 state、精确回环 URI、固定版 scope。 | `/api/accounts/authorize` 与 `/api/accounts/oauth/token`。同时核验 OIDC nonce、issued client ID、`resource=https://api.openai.com/v1` 和实际授予的推理权限。 |
 | 身份 | 验证 ID token 的签名和声明，并核对 access token 的上游用户与 workspace。请求使用已核验的 `ChatGPT-Account-ID`。 | 验证 issued client 对应的 ID token。以注册和 verified `sub` 识别授权。未回显的上游 workspace ID 保持未知。 |
-| 刷新和撤销 | 向固定版 `/oauth/token`、`/oauth/revoke` 发送 JSON，按原注册处理令牌轮换。 | 向公开流程的 token、revocation 端点发送 form。刷新使用 issued client ID、原 resource，并遵守 `earliest_refresh_at`。 |
+| 刷新和撤销 | 向固定版 `/oauth/token`、`/oauth/revoke` 发送 JSON，按原注册处理令牌轮换。 | 向公开流程的 token、revocation 端点发送 form。刷新使用 issued client ID、原 resource，并遵守 `earliest_refresh_at`（上游拒绝访问令牌后的一次刷新除外）。 |
 | 模型目录 | 通常为 `GET https://chatgpt.com/backend-api/codex/models?client_version=<固定版本>`，由服务端可信 workspace 路由决定实际目的地。 | `GET https://api.openai.com/v1/models`，使用该注册的 access token。 |
 | Responses | 通常为 `https://chatgpt.com/backend-api/codex/responses`（WS 使用 `wss`），带账号头及固定版 WS beta 头。 | `https://api.openai.com/v1/responses`（WS 使用 `wss`），使用该注册的 access token。HTTP 使用 `store:false`、`stream:true` 和完整输入历史。 |
 
@@ -31,7 +31,7 @@ Workspace 的 **Access → Codex 网关** 显示当前绑定和凭据安装状�
 
 授权创建后，渠道与身份固定。重授权确认同一注册、同一 subject，以及适用的上游用户和 workspace 后替换整份授权。选择了其他身份时，本次结果作废。成功替换递增授权代次 `grant_epoch`，已有绑定保留，旧会话上下文失去续写资格。
 
-同一授权的并发请求共享刷新。正常刷新在事务内保存轮换令牌与元数据，推进 `token_version`。原身份的流可继续到原连接截止，新握手和新 POST 使用有效新 token。明确临时失败会保留授权，明确失效或疑似已兑换却未完成持久化时要求重新授权。刷新的版本与尝试标识阻止迟到回包修改已被替换或断开的授权。[ChatGPT 会话时效](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [ChatGPT 刷新错误](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery#refresh-errors)
+校验令牌的生效时间时，控制面容许本机时钟落后签发方至多 2 分钟；落后更多时登录和刷新都会失败，需先校准控制面所在主机或 VM 的时钟。上游以 401 拒绝访问令牌时，下一次请求先刷新该授权一次，不受 `earliest_refresh_at` 限制，但仍遵守临时失败的退避；被拒绝的那次请求仍返回 401。由这次刷新得到的令牌，或刷新失败后仍在使用的令牌，再被拒绝时不再提前刷新。同一授权的并发请求共享刷新。正常刷新在事务内保存轮换令牌与元数据，推进 `token_version`。原身份的流可继续到原连接截止，新握手和新 POST 使用有效新 token。明确临时失败会保留授权，明确失效或疑似已兑换却未完成持久化时要求重新授权。刷新的版本与尝试标识阻止迟到回包修改已被替换或断开的授权。[ChatGPT 会话时效](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [ChatGPT 刷新错误](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery#refresh-errors)
 
 ## 换绑和上下文
 
@@ -45,7 +45,7 @@ Codex 启动器按授权 ID 和授权代次选择容器内的会话空间。同�
 
 ## 流式转发
 
-网关对每条下游 Responses WS 建立对应的上游连接。WS 只在发出它的有效连接内接收 `previous_response_id`，工具结果按 `call_id` 及逻辑会话核对。HTTP/SSE 续轮用输入历史交回工具结果。切回原授权后，同一容器、授权代次和会话下已获上游完成确认的完整工具调用和结果可作为新一轮的历史输入。旧绑定的未完成工具调用、单独回传的旧工具结果和其他授权或 Workspace 的引用会在转发前遭拒。客户端中断停止其转发，对上游已接受的工作需要以实际中断确认或结果未知表示。
+网关对每条下游 Responses WS 建立对应的上游连接。WS 只在发出它的有效连接内接收 `previous_response_id`，工具结果按 `call_id` 及逻辑会话核对。HTTP/SSE 续轮用输入历史交回工具结果。切回原授权后，同一容器、授权代次和会话下已获上游完成确认的完整工具调用和结果可作为新一轮的历史输入。旧绑定的未完成工具调用、单独回传的旧工具结果和其他授权或 Workspace 的引用会在转发前遭拒。客户端中断停止其转发，对上游已接受的工作需要以实际中断确认或结果未知表示。Codex 渠道的上游续轮状态 `X-Codex-Turn-State` 以网关签发的不透明值交给客户端，只能在签发它的线程和 turn 内换回原值。该映射仅保存在控制面进程内，控制面重启或映射过期后，带旧值的请求不附带续轮状态继续转发。
 
 生成尚未提交时，上游明确拒绝 Upgrade、返回无效升级响应，或 ChatGPT 握手返回 `403 subscription_sharing_route_not_supported`，网关会用 `426` 让固定版客户端以同一授权和同一模型回退 HTTP/SSE。其他权限失败和限流保留上游语义。已写出生成，或因断线、进程退出而无法确定是否写出时，网关记录该次提交，防止客户端自动改用另一传输重复发出请求。客户端明确引用上一轮交付的响应或工具调用才能推进相关续写。同一 turn 内的压缩收到 `response.completed` 后结束其上下文窗口，网关按客户端轮次元数据中的 `request_kind` 和 `window_number` 只接受一次进入下一窗口的续写。压缩未完成，或重放压缩及其后的续写时，网关仍按提交结果未知拒绝。[固定版 Codex 请求元数据](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/core/src/responses_metadata.rs)
 

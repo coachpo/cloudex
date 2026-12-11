@@ -88,31 +88,61 @@ func runAgent(ctx context.Context, cfg agentauth.Client, agent agentlink.Agent, 
 	// restarted control plane's name briefly disappears), cap the backoff
 	// (default 120 s), and notice a silently dropped path. A renewed
 	// certificate is used by later handshakes; the open connection stays up.
-	conn, err := grpc.NewClient("passthrough:///"+cfg.Address, grpc.WithTransportCredentials(credentials.NewTLS(credential.TLSConfig())),
-		grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{
-			BaseDelay: time.Second, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 5 * time.Second}, MinConnectTimeout: 5 * time.Second}),
-		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 20 * time.Second, Timeout: 10 * time.Second, PermitWithoutStream: true}))
-	if err != nil {
-		return err
+	dial := func() (*grpc.ClientConn, error) {
+		return grpc.NewClient("passthrough:///"+cfg.Address, grpc.WithTransportCredentials(credentials.NewTLS(credential.TLSConfig())),
+			grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{
+				BaseDelay: time.Second, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 5 * time.Second}, MinConnectTimeout: 5 * time.Second}),
+			grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 20 * time.Second, Timeout: 10 * time.Second, PermitWithoutStream: true}))
 	}
-	defer conn.Close()
 	link, cancel := context.WithCancel(ctx)
 	defer cancel()
-	exited := make(chan error, 1)
-	go func() { exited <- agent.Run(link, conn) }()
+	reenrolled := make(chan struct{}, 1)
 	renewing := make(chan struct{})
 	go func() {
 		defer close(renewing)
-		cfg.KeepRenewed(link, identity, credential)
+		cfg.KeepRenewed(link, identity, credential, func() {
+			select {
+			case reenrolled <- struct{}{}:
+			default:
+			}
+		})
 	}()
-	var runErr error
-	select {
-	case runErr = <-exited:
-		cancel()
-	case <-ctx.Done():
-		cancel()
-		runErr = <-exited
-	}
+	runErr := serveLink(link, dial, agent.Run, reenrolled)
+	cancel()
 	<-renewing
 	return runErr
+}
+
+// serveLink runs the Agent on one connection and replaces the connection
+// whenever reconnect fires. An open connection keeps the identity of its TLS
+// handshake, so a certificate for a new key needs a new connection.
+func serveLink(ctx context.Context, dial func() (*grpc.ClientConn, error),
+	run func(context.Context, grpc.ClientConnInterface) error, reconnect <-chan struct{}) error {
+	for {
+		conn, err := dial()
+		if err != nil {
+			return err
+		}
+		session, stop := context.WithCancel(ctx)
+		exited := make(chan error, 1)
+		go func() { exited <- run(session, conn) }()
+		var runErr error
+		replace := false
+		select {
+		case runErr = <-exited:
+		case <-ctx.Done():
+			stop()
+			runErr = <-exited
+		case <-reconnect:
+			slog.Info("Host Agent enrolled again; reconnecting with the new certificate")
+			stop()
+			<-exited
+			replace = true
+		}
+		stop()
+		conn.Close()
+		if !replace {
+			return runErr
+		}
+	}
 }

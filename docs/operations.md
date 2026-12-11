@@ -7,7 +7,7 @@
 
 首次安装按 [README](../README.md#启动) 构建工作镜像并启动 Compose。远程访问优先使用 SSH 隧道，避免直接公开 Web、Gateway 或 Codex App Server。
 
-使用 HTTPS 反向代理或更改 Web 端口时，把 `CLOUDEX_ORIGIN` 设为浏览器实际使用的 Origin，并允许 WebSocket 升级。Gateway 绑定地址须为宿主机具体的回环、局域网或 Mesh VPN IPv4 地址。各 Host 使用专用 Docker bridge。端口、环境变量和挂载默认值见[配置示例](../.env.example)、[控制面 Compose](../compose.yaml) 和[远程 Agent Compose](../compose.agent.yaml)。
+使用 HTTPS 反向代理或更改 Web 端口时，把 `CLOUDEX_ORIGIN` 设为浏览器实际使用的 Origin，并允许 WebSocket 升级。代理的 WebSocket 空闲超时须长于 Web Terminal 的[心跳间隔](workspace-access.md#web-terminal)，否则闲置的终端会断开并结束 Shell。Gateway 绑定地址须为宿主机具体的回环、局域网或 Mesh VPN IPv4 地址。各 Host 使用专用 Docker bridge。端口、环境变量和挂载默认值见[配置示例](../.env.example)、[控制面 Compose](../compose.yaml) 和[远程 Agent Compose](../compose.agent.yaml)。
 
 ### 投入使用
 
@@ -87,6 +87,7 @@ trust_level = "trusted"
 - **换绑或轮换后恢复会话。** 等实例凭据就绪后，重启 Codex CLI 或让 Codex Desktop 重新连接远端 App Server。[换绑和上下文](codex-gateway.md#换绑和上下文)
 - **推理提交结果未知。** 原上游可能仍在执行，也可能已完成。网关会拒绝原运行中的自动重发。检查本地工具是否已产生副作用，再决定是否从新的客户端运行发起请求。
 - **断开授权。** 先查看受影响的 Workspace。断开立即停止本地转发，保留 Workspace 的绑定供识别影响范围。远端撤权结果未知时，控制台显示本地已断开、远端未确认。删除授权前先解除所有绑定。
+- **上游拒绝访问令牌。** Codex 报 `authorization_rejected` 时，控制面在下一次请求前刷新该授权一次，重试即可。仍被拒绝时，对该授权选择重新授权。
 - **套餐限流。** `subscription_sharing_usage_limit_exceeded` 表示本次授权的用量请求被拒，`subscription_sharing_usage_unavailable` 表示用量服务暂不可用。按当前授权恢复，保留服务报告的重试信息，其他授权仍按自己的状态工作。[错误与恢复契约](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
 
 ## 加入远程 Host
@@ -99,7 +100,7 @@ trust_level = "trusted"
 
 ### SSH 直连
 
-适用于控制面能访问目标机 SSH 服务的场景。远端需要 Linux Docker Engine 及 Docker CLI，供登录账号在非交互 SSH 会话中执行 `docker --host=unix:///var/run/docker.sock system dial-stdio`。该账号须能直接访问此 socket。原生 SSH 和 Codex Desktop 接入 Workspace 还要求目标机的 sshd 允许向专用 Docker bridge 的容器地址转发 TCP，并能访问其 `2222` 端口。
+适用于控制面能访问目标机 SSH 服务的场景。远端需要 Linux Docker Engine 及 Docker CLI，供登录账号在非交互 SSH 会话中执行 `docker --host=unix:///var/run/docker.sock system dial-stdio`。该账号须能直接访问此 socket。每条 Docker 流占用一个 SSH 会话，sshd 拒绝更多会话时（OpenSSH 的 `MaxSessions` 默认为 10），控制面以同一凭据另建连接，每个 Host 最多 8 条。这些连接的会话都用尽后，新的终端和 Docker 操作会失败，控制面日志提示调高该 Host sshd 的 `MaxSessions`。原生 SSH 和 Codex Desktop 接入 Workspace 还要求目标机的 sshd 允许向专用 Docker bridge 的容器地址转发 TCP，并能访问其 `2222` 端口。
 
 1. 在 **Hosts → Add host** 选择 **SSH 直连**，填写名称和控制面可达的 SSH 地址（例如 `build.example.com:22`）。选择 **获取主机指纹**。
 2. 通过目标机控制台或主机管理员核对显示的 SHA256 指纹。主机控制台可用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 查看 ED25519 密钥指纹；若协商的是其他密钥，应检查相应的公钥文件。
@@ -124,7 +125,9 @@ Docker 盘点失败而 SSH 仍可达时，Host 显示为 `degraded`，暂停新�
 
 Agent 会在证书到期前自动续期。新证书用于重连，已有连接继续使用。证书有效期受签发 CA 到期日限制。[签发期限](../apps/api/internal/agentauth/authority.go) · [续期窗口](../apps/api/internal/agentauth/client.go)
 
-证书过期或私钥遗失时，在**原 Host** 详情页重发令牌，再用它重启该 Host 的 Agent。这样可保留原 Host ID 和 Workspace 归属。**Disabled** 会断开连接并暂停派发。
+Agent 已连接但无法访问 Docker 时，Host 显示为 `degraded` 并给出原因，保留最近一次盘点，暂停新放置和操作派发。Agent 报告的原始错误在变化时写入控制面日志。
+
+证书过期或私钥遗失时，在**原 Host** 详情页重发令牌，再用它重启该 Host 的 Agent。这样可保留原 Host ID 和 Workspace 归属。内置 `local` 不使用令牌，其 Agent 在证书过期后经控制面的本机注册 socket 自动重新注册。**Disabled** 会断开连接并暂停派发。
 
 替换凭据时保留 Agent 的 `commands.sqlite`，其中记录已完成的清卷命令，确保操作重试时不会再次清理已重建的卷。
 

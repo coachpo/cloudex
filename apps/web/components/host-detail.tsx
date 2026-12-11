@@ -13,12 +13,8 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
 import { Field, FieldError, FieldGroup, FieldLabel } from "./ui/field";
-import { APIError, api, byteSize, canPlaceOnHost, change, GiB, hostImageReady, hostListQuery, hostPath, hostQuery, hostReady, hostResourceFields, hostWorkspacePath, mutationOutcomeUnknown, saveSetting, settingsQuery, stamp, wsPath,
+import { api, byteSize, canPlaceOnHost, change, GiB, hostImageReady, hostListQuery, hostPath, hostQuery, hostReady, hostResourceFields, hostWorkspacePath, isNotFound, mutationOutcomeUnknown, saveSetting, settingsQuery, stamp, wsPath,
   type Host, type HostScheduling, type HostContainer, type Image } from "@/lib/api";
-
-function hostMissing(error: unknown) {
-  return error instanceof APIError && error.status === 404 && error.code === "NOT_FOUND";
-}
 
 export function HostDetail({ id }: { id: string }) {
   const { locale, t } = useT();
@@ -40,7 +36,7 @@ export function HostDetail({ id }: { id: string }) {
         try {
           if (await change<unknown>(path, "DELETE") === undefined) return "removed";
         } catch (error) {
-          if (hostMissing(error)) return "removed";
+          if (isNotFound(error)) return "removed";
           if (!(error instanceof Error) || !mutationOutcomeUnknown(error)) throw error;
         }
       }
@@ -49,7 +45,7 @@ export function HostDetail({ id }: { id: string }) {
         const current = await api<Host>(path);
         return current?.id === id ? "present" : "unconfirmed";
       } catch (error) {
-        return hostMissing(error) ? "removed" : "unconfirmed";
+        return isNotFound(error) ? "removed" : "unconfirmed";
       }
     },
     onSuccess: async outcome => {
@@ -59,7 +55,7 @@ export function HostDetail({ id }: { id: string }) {
   const [removedByPoll, setRemovedByPoll] = useState(false);
   const removed = removal.data === "removed" || removedByPoll;
   const host = useQuery({ ...hostQuery(id), enabled: !removed });
-  const missing = hostMissing(host.error);
+  const missing = isNotFound(host.error);
   const pollConfirmedRemoval = missing && removal.variables !== undefined;
   const reconnect = useMutation({
     mutationFn: () => change<Host>(path + "/ssh/reconnect", "POST"),

@@ -30,6 +30,8 @@ type Server struct {
 	GrantGateway     *codexgateway.Service
 	hostModeMu       sync.Mutex
 	hostModeChanges  map[string]*hostModeChange
+	// These override the terminal keepalive interval and pong wait in tests.
+	terminalPingInterval, terminalPongWait time.Duration
 }
 
 func (s *Server) Handler(web http.Handler) http.Handler {

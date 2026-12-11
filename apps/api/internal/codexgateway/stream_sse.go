@@ -131,6 +131,9 @@ func (g *gatewayTransport) openSSE(w http.ResponseWriter, r *http.Request, a *Ad
 		if response.StatusCode == 429 {
 			progress.kind = "rate_limited"
 		}
+		if response.StatusCode == http.StatusUnauthorized {
+			g.service.tokenRejected(a.Grant.ID, a.Grant.GrantEpoch, upstream.TokenVersion)
+		}
 		outcome = progress.kind
 		_ = a.WithWrite(0, func() error { return g.complete(a.Context, scope, current, progress) })
 		timer := time.AfterFunc(streamIdleTimeout, cancel)

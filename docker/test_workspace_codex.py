@@ -74,6 +74,25 @@ class CatalogConnectionTest(unittest.TestCase):
                 workspace_codex.load_catalog("https://gateway.example.test/g/v1", "fixture")
 
 
+    def test_rejections_name_the_failing_part(self):
+        cases = (
+            (401, b'{"error":{"code":"invalid_gateway_credential"}}', "gateway credential is inactive"),
+            (401, b"not json", "gateway credential is inactive"),
+            (401, b'{"error":{"code":"invalid_client"}}', "application registration was rejected"),
+            (401, b'{"error":{"code":"grant_disconnected"}}', "was disconnected"),
+            (401, b'{"error":{"code":"authorization_rejected"}}', "provider rejected the bound authorization"),
+            (401, b'{"error":{"code":"token_expired"}}', "provider rejected the bound authorization"),
+            (503, b'{"error":{"code":"refresh_unavailable"}}', "could not refresh its access token"),
+        )
+        for status, body, message in cases:
+            with self.subTest(status=status, body=body):
+                error = HTTPError("https://gateway.example.test/g/v1/models", status, "fixture", {}, io.BytesIO(body))
+                with patch.object(workspace_codex, "build_opener") as build_opener:
+                    build_opener.return_value.open.side_effect = error
+                    with self.assertRaisesRegex(workspace_codex.GatewayUnavailable, message):
+                        workspace_codex.load_catalog("https://gateway.example.test/g/v1", "fixture")
+
+
 class StartupSettingsTest(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(TemporaryDirectory())).resolve()

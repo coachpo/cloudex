@@ -45,13 +45,13 @@
 
 ### 项目验证入口
 
-工具链版本见 [Go 模块](apps/api/go.mod)和 [Web 构建镜像](docker/Dockerfile.web)。在仓库根目录使用 [Makefile](Makefile) 的入口。
+工具链版本见 [Go 模块](apps/api/go.mod)和 [Web 构建镜像](docker/Dockerfile.web)，工作镜像脚本的单元测试需要 Python 3.11 或更新版本。在仓库根目录使用 [Makefile](Makefile) 的入口。
 
 | 命令 | 用途 |
 |---|---|
 | `make test` | 运行 Go 测试。Docker 生命周期和 SSH 验收另行显式启用。 |
 | `make build` | 安装 Web 依赖并构建前端。 |
-| `make check` | 运行 Go 测试和静态检查、前端类型检查及 Node.js 单元测试。干净检出先运行 `make build`，准备依赖和生成类型。 |
+| `make check` | 运行 Go 测试和静态检查、前端类型检查、Node.js 单元测试及工作镜像脚本的 Python 单元测试。干净检出先运行 `make build`，准备依赖和生成类型。 |
 
 局部检查在已准备依赖和生成类型的 `apps/web` 运行 `npm run typecheck`。
 

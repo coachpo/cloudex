@@ -19,7 +19,14 @@ export class APIError extends Error {
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.body) headers.set("Content-Type", "application/json");
-  const response = await fetch("/api/v1" + path, { ...init, headers, cache: "no-store" });
+  let response: Response;
+  try {
+    response = await fetch("/api/v1" + path, { ...init, headers, cache: "no-store" });
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    // Browsers describe a lost connection in their own untranslated words.
+    throw new APIError(0, noResponseMessage);
+  }
   if (response.status === 204) return undefined as T;
   const json = await response.json().catch(() => null);
   const data = json?.data;
@@ -38,6 +45,8 @@ export function change<T>(path: string, method: string, data?: unknown, key?: st
 export function idempotencyKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 }
+
+export const isNotFound = (error: unknown) => error instanceof APIError && error.status === 404 && error.code === "NOT_FOUND";
 
 export function mutationOutcomeUnknown(error: Error | null) {
   // A control-plane rejection has a 4xx status and its application error code.

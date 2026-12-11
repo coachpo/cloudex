@@ -159,8 +159,10 @@ def git_snapshot():
 
     def capture(*args):
         nonlocal budget, truncated
-        with subprocess.Popen(["git", *args], stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL) as proc:
+        # A snapshot must not write the index. Refreshing it takes index.lock,
+        # which makes concurrent Git commands in the Workspace fail.
+        with subprocess.Popen(["git", "--no-optional-locks", "-c", "diff.autoRefreshIndex=false", *args],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
             data = proc.stdout.read(budget + 1)
             if len(data) > budget:
                 data = data[:budget]

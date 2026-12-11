@@ -442,12 +442,18 @@ func (g *gatewayTransport) turnState(scope requestScope, key string) (string, er
 		return "", nil
 	}
 	g.mu.Lock()
-	state := g.turnStates[key]
+	state, known := g.turnStates[key]
 	g.mu.Unlock()
+	// Keys live only in this process. After a restart or expiry the request
+	// continues without the upstream routing state, which carries no
+	// conversation context, instead of failing the client's turn.
+	if !known || !state.expires.After(time.Now()) {
+		return "", nil
+	}
 	// A socket can be established during startup, before the client's first turn
 	// is known. Such a state belongs to the socket's thread until it expires.
 	if state.credential != scope.credential || state.thread != scope.thread ||
-		(state.turn != "" && state.turn != scope.turn) || !state.expires.After(time.Now()) {
+		(state.turn != "" && state.turn != scope.turn) {
 		return "", gatewayFailure(409, "invalid_turn_state", "x-codex-turn-state", "The upstream turn state belongs to another conversation.")
 	}
 	return state.upstream, nil

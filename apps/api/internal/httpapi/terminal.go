@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,10 @@ import (
 )
 
 const terminalIOTimeout = 10 * time.Second
+
+// Reverse proxies close WebSocket connections that stay silent for their idle
+// timeout, often 60 seconds, and a closed connection ends the shell.
+const terminalPingInterval = 25 * time.Second
 
 var errTerminalSessionRevoked = errors.New("Sign in to open a workspace shell")
 
@@ -129,6 +134,26 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 				cancel()
 				return
 			}
+		}
+	}()
+	go func() {
+		interval := cmp.Or(s.terminalPingInterval, terminalPingInterval)
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			// Sending the ping keeps the connection active. Its pong is read
+			// after any input frames that PTY backpressure is holding up, so a
+			// late pong does not mean the browser is gone. The deadline also
+			// bounds the frame write, and the library closes the connection if
+			// it passes mid-write, so it does not depend on the interval.
+			ping, end := context.WithTimeout(ctx, cmp.Or(s.terminalPongWait, terminalIOTimeout))
+			_ = conn.Ping(ping)
+			end()
 		}
 	}()
 	unblock := context.AfterFunc(ctx, func() { tty.Close() })

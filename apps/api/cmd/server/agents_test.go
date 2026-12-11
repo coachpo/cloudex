@@ -416,6 +416,84 @@ func TestAgentHeartbeatConfigure(t *testing.T) {
 	}
 }
 
+func TestAgentDockerFailureKeepsLastInventory(t *testing.T) {
+	fixture := startTestAgentServices(t, t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	link, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	stream, err := fixture.conn.NewStream(link, &grpc.StreamDesc{ClientStreams: true, ServerStreams: true}, "/cloudex.agent.v1.AgentLink/Connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthy := agentlink.Inventory{
+		Version: "2.5.0", MaxConcurrent: 3,
+		Host:   runtime.Host{Engine: "29.0.0", OS: "linux", Arch: "arm64", CPUs: 2, Memory: 1 << 30, Running: 1, Total: 2},
+		Images: []agentlink.ImageStatus{{Image: store.DefaultWorkspaceImage, Ready: true}},
+	}
+	publish := func(inventory agentlink.Inventory) store.Host {
+		t.Helper()
+		sendAgentTestFrame(t, stream, "heartbeat", inventory)
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			current, err := fixture.db.Host(ctx, store.LocalHostID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current.AgentVersion == inventory.Version {
+				return current
+			}
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+				t.Fatalf("heartbeat %s was not recorded", inventory.Version)
+			}
+		}
+	}
+	if h := publish(healthy); h.Status != "online" {
+		t.Fatalf("healthy heartbeat left the Host %s", h.Status)
+	}
+	// Without Docker the Agent reports an empty inventory and unready images.
+	failed := agentlink.Inventory{
+		Version: "2.5.1", MaxConcurrent: 3, Error: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+		Images: []agentlink.ImageStatus{{Image: store.DefaultWorkspaceImage, Ready: false}},
+	}
+	h := publish(failed)
+	if h.Status != "degraded" || h.ConnectionError != errAgentDocker {
+		t.Fatalf("Docker failure reported status %q with error %q", h.Status, h.ConnectionError)
+	}
+	if h.Capacity.CPU != 2000 || h.Capacity.Memory != 1<<30 || h.Engine != "29.0.0" || h.TotalContainers != 2 ||
+		len(h.Images) != 1 || !h.Images[0].Ready {
+		t.Fatalf("Docker failure replaced the last inventory: %+v", h)
+	}
+	healthy.Version = "2.5.2"
+	if h := publish(healthy); h.Status != "online" || h.ConnectionError != "" {
+		t.Fatalf("recovered heartbeat left status %q with error %q", h.Status, h.ConnectionError)
+	}
+	// The reason describes the Agent's connection and ends with it.
+	failed.Version = "2.5.3"
+	publish(failed)
+	disconnect()
+	for {
+		h, err := fixture.db.Host(ctx, store.LocalHostID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Status == "offline" {
+			if h.ConnectionError != "" {
+				t.Fatalf("the disconnected Agent Host still reports %q", h.ConnectionError)
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the Agent Host stayed %s after disconnecting", h.Status)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
 func TestDeleteHostDisconnectsRegisteredAgent(t *testing.T) {
 	fixture := startTestAgentServices(t, t.Context())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

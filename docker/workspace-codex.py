@@ -24,6 +24,9 @@ SETTINGS_LIMIT = 6 * 2 * 32 * 1024 + 1024
 GATEWAY_ERRORS = {
     "instance_not_verified": "The Workspace container is waiting for gateway credential verification.",
     "reauth_required": "The bound authorization needs to be reauthorized.",
+    "invalid_client": "The bound authorization's application registration was rejected. Reauthorize it in the Cloudex console.",
+    "grant_disconnected": "The bound authorization was disconnected. Reauthorize it or bind another one in the Cloudex console.",
+    "refresh_unavailable": "The bound authorization could not refresh its access token. Try again shortly.",
     "missing_inference_scope": "The bound authorization lacks plan inference permission.",
     "catalog_route_unverified": "The bound authorization's model catalog route is unverified.",
     "codex_route_unavailable": "The bound authorization's Codex route is unavailable.",
@@ -62,8 +65,11 @@ def gateway_get(base, token, path, label, limit):
             error.close()
         if isinstance(code, str) and code in GATEWAY_ERRORS:
             raise GatewayUnavailable(GATEWAY_ERRORS[code])
-        if error.code == 401:
+        if error.code == 401 and code in (None, "invalid_gateway_credential"):
             raise GatewayUnavailable("The Workspace gateway credential is inactive. Check its authorization binding.")
+        if error.code == 401:
+            # The gateway passes on the provider's rejection of the bound authorization.
+            raise GatewayUnavailable("The provider rejected the bound authorization. Try again, and reauthorize it in the Cloudex console if this continues.")
         raise GatewayUnavailable(f"The Cloudex {label} request failed (HTTP {error.code}).")
     except (OSError, HTTPException):
         raise GatewayUnavailable(f"Unable to reach the Cloudex {label}. Check gateway DNS and TLS.")

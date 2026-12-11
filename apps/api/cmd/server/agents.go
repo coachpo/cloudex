@@ -31,6 +31,8 @@ type agentServices struct {
 	close  func()
 }
 
+const errAgentDocker = "The Host Agent cannot access Docker. Check the Docker daemon and the socket mounted into the Agent."
+
 func startAgentServices(ctx context.Context, db *store.Store, instance string, key cipher.AEAD, onReady func(context.Context, string, runtime.Engine) error) (agentServices, error) {
 	if err := db.ExpireHostLease(ctx, ""); err != nil {
 		return agentServices{}, err
@@ -51,6 +53,7 @@ func startAgentServices(ctx context.Context, db *store.Store, instance string, k
 		return a.HostIdentity(ctx, &tls.State)
 	}
 	configuration := agentConfigSync{db: db}
+	var dockerErrors sync.Map // Host ID to the last Docker error its Agent reported
 	hub := agentlink.NewHub(
 		func(ctx context.Context) (string, error) { host, _, err := authenticate(ctx); return host, err },
 		func(ctx context.Context, host string, inventory agentlink.Inventory, configure agentlink.ConfigureAgent) error {
@@ -58,14 +61,26 @@ func startAgentServices(ctx context.Context, db *store.Store, instance string, k
 			if err != nil || host != registered {
 				return store.ErrHostUnauthorized
 			}
-			h := inventory.Host
-			if err := db.Heartbeat(ctx, host, key, store.HostReport{
-				AgentVersion: inventory.Version, Engine: h.Engine, OS: h.OS, Arch: h.Arch, Images: reportedImages(inventory),
-				Healthy: inventory.Error == "",
-				CPU:     int64(h.CPUs) * 1000, Memory: h.Memory,
-				MaxOperations: inventory.MaxConcurrent, RunningContainers: h.Running, TotalContainers: h.Total,
-			}); err != nil {
-				return err
+			if inventory.Error != "" {
+				// The inventory is empty without Docker. Keep the last report and log
+				// the Agent's error once per change for diagnosis.
+				if previous, _ := dockerErrors.Swap(host, inventory.Error); previous != any(inventory.Error) {
+					slog.Warn("Host Agent cannot use Docker", "host", host, "error", inventory.Error)
+				}
+				if err := db.AgentDegraded(ctx, host, key, inventory.Version, inventory.MaxConcurrent, errAgentDocker); err != nil {
+					return err
+				}
+			} else {
+				dockerErrors.Delete(host)
+				h := inventory.Host
+				if err := db.Heartbeat(ctx, host, key, store.HostReport{
+					AgentVersion: inventory.Version, Engine: h.Engine, OS: h.OS, Arch: h.Arch, Images: reportedImages(inventory),
+					Healthy: true,
+					CPU:     int64(h.CPUs) * 1000, Memory: h.Memory,
+					MaxOperations: inventory.MaxConcurrent, RunningContainers: h.Running, TotalContainers: h.Total,
+				}); err != nil {
+					return err
+				}
 			}
 			configuration.reconcile(ctx, host, inventory, configure)
 			return nil

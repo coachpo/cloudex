@@ -3,10 +3,15 @@ package hostssh
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net"
+	"slices"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -18,7 +23,32 @@ type Config struct {
 	Password, PrivateKey, Passphrase string
 }
 
-type Client struct{ *ssh.Client }
+// Client is an authenticated connection to a Docker host. Each Docker API
+// stream runs in an SSH session, and SSH servers cap sessions per connection
+// (OpenSSH MaxSessions defaults to 10). Streams beyond that cap open on extra
+// connections that use the same pinned host key and credentials. Liveness
+// checks and TCP forwarding use the first connection.
+type Client struct {
+	*ssh.Client
+	address string
+	config  *ssh.ClientConfig
+
+	dialing sync.Mutex // serializes opening sessions on extra connections
+	mu      sync.Mutex
+	extra   []*ssh.Client
+	closed  bool
+	// answerTimeout overrides sessionAnswerTimeout in tests.
+	answerTimeout time.Duration
+}
+
+const (
+	// maxConnections bounds the connections to one host when its server
+	// refuses further sessions on each of them.
+	maxConnections = 8
+	// An extra connection that cannot answer a session request within this
+	// time is closed. Its liveness is not otherwise monitored.
+	sessionAnswerTimeout = 5 * time.Second
+)
 
 var ErrHostKeyChanged = errors.New("SSH host key has changed")
 
@@ -72,7 +102,7 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 	case ssh.CertAlgoRSAv01:
 		algorithms = []string{ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01}
 	}
-	client, err := handshake(ctx, cfg.Address, &ssh.ClientConfig{
+	config := &ssh.ClientConfig{
 		User: cfg.User, Auth: []ssh.AuthMethod{auth}, HostKeyAlgorithms: algorithms,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if !bytes.Equal(pinned.Marshal(), key.Marshal()) {
@@ -80,15 +110,118 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 			}
 			return nil
 		},
-	})
+	}
+	client, err := dial(ctx, cfg.Address, config)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{Client: client, address: cfg.Address, config: config}, nil
+}
+
+func dial(ctx context.Context, address string, config *ssh.ClientConfig) (*ssh.Client, error) {
+	client, err := handshake(ctx, address, config)
 	var negotiation *ssh.AlgorithmNegotiationError
 	if errors.As(err, &negotiation) && negotiation.What == "host key" {
 		return nil, ErrHostKeyChanged
 	}
-	if err != nil {
-		return nil, err
+	return client, err
+}
+
+// Close closes the first connection and every extra connection.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	extra := c.extra
+	c.extra = nil
+	c.mu.Unlock()
+	for _, conn := range extra {
+		conn.Close()
 	}
-	return &Client{client}, nil
+	return c.Client.Close()
+}
+
+// A server rejects a session channel once the connection reaches its session
+// limit. OpenSSH reports this as "connect failed"; other servers may use
+// another reason.
+func sessionRefused(err error) bool {
+	var rejected *ssh.OpenChannelError
+	return errors.As(err, &rejected)
+}
+
+func (c *Client) openSession(ctx context.Context) (ssh.Channel, <-chan *ssh.Request, error) {
+	ch, reqs, err := c.Client.OpenChannel("session", nil)
+	if !sessionRefused(err) {
+		return ch, reqs, err
+	}
+	c.dialing.Lock()
+	defer c.dialing.Unlock()
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	c.mu.Lock()
+	extra, closed := slices.Clone(c.extra), c.closed
+	c.mu.Unlock()
+	if closed {
+		return nil, nil, net.ErrClosed
+	}
+	for _, conn := range extra {
+		// A closed extra connection fails here too; its watcher removes it.
+		if ch, reqs, err := c.answer(conn); err == nil {
+			return ch, reqs, nil
+		}
+	}
+	if len(extra)+1 >= maxConnections {
+		slog.Warn("SSH host refused another session on every connection; raise MaxSessions in its sshd configuration",
+			"address", c.address, "connections", maxConnections)
+		return nil, nil, fmt.Errorf("SSH host refused another session on %d connections; raise MaxSessions in its sshd configuration: %w", maxConnections, err)
+	}
+	conn, err := dial(ctx, c.address, c.config)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		conn.Close()
+		return nil, nil, net.ErrClosed
+	}
+	c.extra = append(c.extra, conn)
+	c.mu.Unlock()
+	go func() {
+		conn.Wait()
+		c.mu.Lock()
+		c.extra = slices.DeleteFunc(c.extra, func(other *ssh.Client) bool { return other == conn })
+		c.mu.Unlock()
+	}()
+	return c.answer(conn)
+}
+
+// answer opens a session on an extra connection. Requests on a connection are
+// answered in order, so a connection that does not answer in time is broken;
+// closing it ends the request and lets its watcher remove it.
+func (c *Client) answer(conn *ssh.Client) (ssh.Channel, <-chan *ssh.Request, error) {
+	type opened struct {
+		ch   ssh.Channel
+		reqs <-chan *ssh.Request
+		err  error
+	}
+	done := make(chan opened, 1)
+	go func() {
+		ch, reqs, err := conn.OpenChannel("session", nil)
+		done <- opened{ch, reqs, err}
+	}()
+	timer := time.NewTimer(cmp.Or(c.answerTimeout, sessionAnswerTimeout))
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		return result.ch, result.reqs, result.err
+	case <-timer.C:
+		conn.Close()
+		if result := <-done; result.err == nil {
+			result.ch.Close()
+		}
+		return nil, nil, errors.New("SSH host did not answer a session request")
+	}
 }
 
 func handshake(ctx context.Context, address string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
@@ -139,7 +272,7 @@ func (c *Client) DialDocker(ctx context.Context, _, _ string) (net.Conn, error) 
 }
 
 func (c *Client) dockerSession(ctx context.Context) (net.Conn, error) {
-	ch, reqs, err := c.OpenChannel("session", nil)
+	ch, reqs, err := c.openSession(ctx)
 	if err != nil {
 		return nil, err
 	}

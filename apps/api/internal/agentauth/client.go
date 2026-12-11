@@ -177,8 +177,11 @@ func (c *Credential) Update(identity Identity) error {
 }
 
 // KeepRenewed renews the identity before its certificate expires and hands
-// each new certificate to credential, until ctx ends.
-func (c Client) KeepRenewed(ctx context.Context, identity Identity, credential *Credential) {
+// each new certificate to credential, until ctx ends. A renewed certificate
+// keeps the key, so established connections stay valid. After enrolling again
+// with a new key it calls reenrolled: connections opened with the old key are
+// no longer accepted and must be replaced.
+func (c Client) KeepRenewed(ctx context.Context, identity Identity, credential *Credential, reenrolled func()) {
 	expires := credential.cert.Load().Leaf.NotAfter
 	timer := time.NewTimer(renewalDelay(expires))
 	defer timer.Stop()
@@ -189,8 +192,19 @@ func (c Client) KeepRenewed(ctx context.Context, identity Identity, credential *
 		case <-timer.C:
 		}
 		next, err := c.Renew(ctx, identity)
+		enrolled := false
+		if err != nil && c.Socket != "" && !time.Now().Before(expires) {
+			// The control plane refuses an expired certificate, for renewal too,
+			// for example after the Host stayed disabled past its expiry. A local
+			// Agent can enroll again over its bootstrap socket.
+			next, err = c.Bootstrap(ctx)
+			enrolled = err == nil
+		}
 		if err == nil {
 			err = credential.Update(next)
+		}
+		if err == nil && enrolled {
+			reenrolled()
 		}
 		if err != nil {
 			if ctx.Err() != nil {

@@ -61,13 +61,82 @@ type shellEngine struct {
 func (e shellEngine) Terminal(context.Context, string) (runtime.Terminal, error) { return e.shell, nil }
 
 func dialTerminal(ctx context.Context, a testAPI, workspace string) (*websocket.Conn, error) {
+	return dialTerminalWith(ctx, a, workspace, websocket.DialOptions{})
+}
+
+func dialTerminalWith(ctx context.Context, a testAPI, workspace string, options websocket.DialOptions) (*websocket.Conn, error) {
 	u, _ := url.Parse(a.server.URL)
-	header := http.Header{"Origin": {testOrigin}}
+	options.HTTPHeader = http.Header{"Origin": {testOrigin}}
 	for _, ck := range a.client.Jar.Cookies(u) {
-		header.Add("Cookie", ck.String())
+		options.HTTPHeader.Add("Cookie", ck.String())
 	}
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(a.server.URL, "http")+"/api/v1/workspaces/"+workspace+"/terminal", &websocket.DialOptions{HTTPHeader: header})
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(a.server.URL, "http")+"/api/v1/workspaces/"+workspace+"/terminal", &options)
 	return conn, err
+}
+
+func TestTerminalKeepsIdleConnectionAlive(t *testing.T) {
+	const interval, pongWait = 20 * time.Millisecond, 300 * time.Millisecond
+	db := newDB(t)
+	w := seedWorkspace(t, db, "running", nil)
+	shell := &shellRecorder{closed: make(chan struct{})}
+	a := newTestServer(t, &Server{
+		Control: &control.Control{Store: db, Engine: shellEngine{
+			inspectedContainer{container: runtime.Container{ID: "fixture-container", State: "running"}}, shell}},
+		Origin: testOrigin, terminalPingInterval: interval, terminalPongWait: pongWait,
+	})
+	a.call(http.MethodPost, "/auth/setup", credentials{Username: "admin", Password: syntheticPassword}, http.StatusOK, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pings := make(chan struct{}, 64)
+	conn, err := dialTerminalWith(ctx, a, w.ID, websocket.DialOptions{OnPingReceived: func(context.Context, []byte) bool {
+		select {
+		case pings <- struct{}{}:
+		default:
+		}
+		return true
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+
+	// Without a reader the client answers no pings. Pings whose pong wait
+	// expires must not end the shell.
+	time.Sleep(3 * pongWait)
+	select {
+	case <-shell.closed:
+		t.Fatal("unanswered keepalive pings closed the shell")
+	default:
+	}
+	readDone := make(chan error, 1)
+	go func() {
+		_, _, err := conn.Read(ctx)
+		readDone <- err
+	}()
+	for received := 0; received < 3; received++ {
+		select {
+		case <-pings:
+		case err := <-readDone:
+			t.Fatalf("idle terminal connection closed: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("idle terminal connection received %d keepalive pings", received)
+		}
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "input after idle period to reach the shell", func() bool { return shell.size() == 1 })
+	select {
+	case <-shell.closed:
+		t.Fatal("idle period ended the shell")
+	default:
+	}
+	_ = conn.Close(websocket.StatusNormalClosure, "")
+	select {
+	case <-shell.closed:
+	case <-ctx.Done():
+		t.Fatal("closing the connection left the shell running")
+	}
 }
 
 func TestTerminalEndsShellOnMessageOverLimit(t *testing.T) {

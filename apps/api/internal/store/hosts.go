@@ -164,8 +164,12 @@ func (s *Store) HostMaxOperationsTarget(ctx context.Context, id string) (int, er
 	return target, missing(err)
 }
 
+// ExpireHostLease ends the lease of a disconnected Host. An Agent's error
+// describes its last connection, so it ends with the lease.
 func (s *Store) ExpireHostLease(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE host_nodes SET last_heartbeat_unix=0 WHERE (?='' OR id=?) AND last_heartbeat_unix<>0`, id, id)
+	_, err := s.db.ExecContext(ctx, `UPDATE host_nodes SET last_heartbeat_unix=0,
+ connection_error=CASE WHEN connection_type='agent' THEN '' ELSE connection_error END
+ WHERE (?='' OR id=?) AND last_heartbeat_unix<>0`, id, id)
 	return err
 }
 
@@ -264,6 +268,19 @@ func (s *Store) AuthenticateHost(ctx context.Context, id, serial string) error {
 
 func (s *Store) Heartbeat(ctx context.Context, id, serial string, report HostReport) error {
 	return s.heartbeat(ctx, id, "connection_type='agent' AND certificate_serial=?", serial, report)
+}
+
+// AgentDegraded records a connected Agent that cannot use its Docker daemon.
+// Keep the last snapshot visible while suspending placement and dispatch.
+func (s *Store) AgentDegraded(ctx context.Context, id, serial, version string, maxOperations int, message string) error {
+	if maxOperations < 1 {
+		return errors.New("invalid host capacity report")
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE host_nodes SET healthy=0,agent_version=?,max_operations=?,connection_error=?,
+ last_seen=?,last_heartbeat_unix=unixepoch()
+ WHERE id=? AND scheduling_state<>'disabled' AND connection_type='agent' AND certificate_serial=?`,
+		version, maxOperations, message, now(), id, serial)
+	return affected(res, err, ErrHostUnauthorized)
 }
 
 func (s *Store) heartbeat(ctx context.Context, id, identityPredicate string, identity any, report HostReport) error {

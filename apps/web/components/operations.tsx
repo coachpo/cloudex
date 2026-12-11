@@ -27,12 +27,13 @@ export function Operations({ rows, names, canCancel = false }: {rows: Operation[
   const cancel = useMutation({
     mutationFn: (o: Operation) => change("/operations/" + o.id + "/cancel", "POST"),
     onSuccess: (_, o) => {
-      client.invalidateQueries({queryKey:["operations"]});
       // Cancelling an undispatched create also cancels the workspace.
       if (o.type === "create") {
         client.invalidateQueries({queryKey:["workspaces"]});
         router.replace("/workspaces");
       }
+      // Stay pending until the list shows the cancellation, so the button cannot submit twice.
+      return client.invalidateQueries({queryKey:["operations"]});
     },
   });
   if (!rows.length) return <Empty icon={History}>{t("noOperations")}</Empty>;

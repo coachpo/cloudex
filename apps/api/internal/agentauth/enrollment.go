@@ -102,6 +102,11 @@ func (a *Authority) enroll(w http.ResponseWriter, r *http.Request, local, renewa
 		http.Error(w, "Invalid or expired enrollment token", http.StatusForbidden)
 		return
 	}
+	if errors.Is(err, store.ErrHostUnauthorized) {
+		// For example, the local Host is disabled.
+		http.Error(w, "This Host does not accept a new Agent identity", http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		slog.Error("authorize Agent enrollment", "host", id, "error", err)
 		http.Error(w, "Could not enroll Host Agent", http.StatusInternalServerError)

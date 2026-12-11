@@ -12,10 +12,10 @@ import { TerminalUnavailable, WorkspaceTerminal } from "./terminal";
 import { RemoteAccess } from "./remote-access";
 import { WorkspaceRepositoryCredential } from "./workspace-repository-credential";
 import { WorkspaceGrantSettings } from "./workspace-grant-settings";
-import { Empty, Facts, Loading, MetaItem, Meter, Notice, PageHeader, Status } from "./shared";
+import { Empty, Facts, Loading, MetaItem, Meter, NotFoundContent, Notice, PageHeader, Status } from "./shared";
 import { hostName, statusName } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
-import { active, api, byteSize, hostPath, hostQuery, hostReady, stamp, workspaceState, wsPath, type Container, type Generation,
+import { active, api, byteSize, hostPath, hostQuery, hostReady, isNotFound, stamp, workspaceState, wsPath, type Container, type Generation,
   type Git, type Metrics, type Operation, type Workspace, type WorkspaceAccess } from "@/lib/api";
 
 const views = [["","overview",LayoutDashboard],["access","access",KeyRound],["git","git",GitCompare],["logs","logs",ScrollText],["settings","settings",Settings2],["terminal","webTerminal",SquareTerminal]] as const;
@@ -29,23 +29,37 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
   const client=useQueryClient();
   const [deleting,setDeleting]=useState<string>();
   const [latestRequest, setLatestRequest] = useState<{ key: string; view: string; receipt?: LifecycleReceipt }>();
-  const q=useQuery({queryKey:["workspace",id],queryFn:()=>api<Workspace>(wsPath(id)),refetchInterval:2000});
-  const hostID=q.data?.assigned_host_id??"";
+  // A deleted Workspace stays missing, so its cached record is stale and polling it again cannot help.
+  const q=useQuery({queryKey:["workspace",id],queryFn:()=>api<Workspace>(wsPath(id)),
+    refetchInterval:query=>isNotFound(query.state.error)?false:2000});
+  // A later failure, such as a lost connection, must not bring back the cached record.
+  const [missingSince,setMissingSince]=useState(0);
+  if(isNotFound(q.error)&&q.errorUpdatedAt>missingSince) setMissingSince(q.errorUpdatedAt);
+  const missing=isNotFound(q.error)||(missingSince>0&&q.dataUpdatedAt<=missingSince);
+  const workspace=missing?undefined:q.data;
+  const hostID=workspace?.assigned_host_id??"";
   const host=useQuery({...hostQuery(hostID),enabled:!!hostID});
-  const o=useQuery(scoped<Operation[]>(id,"operations",1500));
+  const o=useQuery(scoped<Operation[]>(id,"operations",missing?undefined:1500));
   const access=useQuery(scoped<WorkspaceAccess>(id,"access",3500,
-    !!q.data && view==="access"));
+    !!workspace && view==="access"));
   const deletion=o.data?.find(op=>op.id===deleting);
-  useEffect(()=>{if(deletion?.status==="succeeded"){
+  // The Workspace disappears in the same commit that completes its Delete.
+  const deleted=!!deleting&&(missing||deletion?.status==="succeeded");
+  useEffect(()=>{if(deleted){
     client.invalidateQueries({queryKey:["workspaces"]});router.replace("/workspaces");
-  }},[deletion?.status,client,router]);
+  }},[deleted,client,router]);
   const crumbs=[{href:"/workspaces",label:t("workspaces")}];
-  if(!q.data) return <>
+  if(!workspace){
+    // Operation history outlives the Workspace, so it tells a deleted Workspace from an unknown ID.
+    if(missing&&!deleted&&o.data?.length===0) return <NotFoundContent/>;
+    return <>
     <PageHeader crumbs={crumbs} title={t("workspace")}/>
     <section className="panel"><div className="section-head"><h2>{t("workspaceState")}</h2></div>
-      {deletion?.status==="succeeded" ? <Empty icon={Trash2}>{t("workspaceDeleted")}</Empty> :
-        q.error ? <Notice error={q.error} retry={()=>q.refetch()}/> : <Loading label={t("loadingWorkspace")}/>}</section></>;
-  const w=q.data;
+      {deleted||(missing&&o.data?.length) ? <Empty icon={Trash2}>{t("workspaceDeleted")}</Empty> :
+        missing&&o.error ? <Notice error={o.error} retry={()=>o.refetch()}/> :
+        q.error&&!missing ? <Notice error={q.error} retry={()=>q.refetch()}/> : <Loading label={t("loadingWorkspace")}/>}</section></>;
+  }
+  const w=workspace;
   const state=workspaceState(w);
   const activeOperation=o.data?.find(op=>active(op.status));
   const busy=!!activeOperation||["creating","rebuilding","deleting"].includes(w.observed_state);

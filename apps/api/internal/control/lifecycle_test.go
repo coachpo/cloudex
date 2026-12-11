@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -659,5 +660,105 @@ func TestDelayedResetPurgeCannotRemoveReplacement(t *testing.T) {
 	rebuilt := runOperation(t, c, w.ID, "rebuild", false)
 	if rebuilt.Status != "succeeded" || len(engine.projects) != 1 || engine.projects[reset.ProjectVolumeRevision] != "user data" {
 		t.Fatalf("rebuild changed the project volume: %+v %v", rebuilt, engine.projects)
+	}
+}
+
+// createFailureEngine also reports whether a failed Create left Docker objects
+// behind, as the Docker engine does.
+type createFailureEngine struct {
+	*lifecycleEngine
+	run       func() (int, error)
+	artifacts func() (bool, error)
+}
+
+func (e createFailureEngine) Run(ctx context.Context, id string, exec runtime.Exec) (int, error) {
+	if e.run != nil {
+		return e.run()
+	}
+	return e.lifecycleEngine.Run(ctx, id, exec)
+}
+
+func (e createFailureEngine) NoWorkspaceArtifacts(context.Context, runtime.Spec) (bool, error) {
+	return e.artifacts()
+}
+
+func TestFailedCreateSettlesReservation(t *testing.T) {
+	missingImage := func(string) bool { return false }
+	for _, tc := range []struct {
+		name      string
+		agent     bool
+		hasImage  func(string) bool
+		run       func() (int, error)
+		artifacts func() (bool, error)
+		status    string // operation status after the worker handled the failure
+		released  bool
+		candidate bool // the failed candidate container still exists
+	}{
+		{name: "nothing was created", hasImage: missingImage,
+			artifacts: func() (bool, error) { return true, nil }, status: "failed", released: true},
+		{name: "volumes remain after initialization failed", run: func() (int, error) { return 1, nil },
+			artifacts: func() (bool, error) { return false, nil }, status: "failed"},
+		{name: "the Host cannot confirm what exists", agent: true, hasImage: missingImage,
+			artifacts: func() (bool, error) { return false, runtime.ErrHostUnavailable }, status: "queued"},
+		{name: "the Host disconnected during initialization", agent: true,
+			run:       func() (int, error) { return 0, runtime.ErrHostUnavailable },
+			artifacts: func() (bool, error) { t.Error("an unconfirmed outcome was checked for leftovers"); return false, nil },
+			status:    "queued", candidate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := store.Open(ctx, filepath.Join(t.TempDir(), "create.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			w := store.Workspace{ID: store.ID(), Name: "create", Image: "fixture", Branch: "main",
+				CPU: 500, Memory: 512, Disk: 1 << 30, Desired: "running"}
+			op, err := db.Create(ctx, w, "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := createFailureEngine{lifecycleEngine: &lifecycleEngine{containers: map[int]*runtime.Container{}, hasImage: tc.hasImage},
+				run: tc.run, artifacts: tc.artifacts}
+			c := &Control{Store: db, Engine: engine}
+			if tc.agent {
+				const serial = "fixture-serial"
+				if err := db.SetLocalHostCertificate(ctx, serial); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Heartbeat(ctx, store.LocalHostID, serial, store.HostReport{Healthy: true, MaxOperations: 1}); err != nil {
+					t.Fatal(err)
+				}
+				c = &Control{Store: db, Agents: reconciliationAgents{engines: map[string]runtime.Engine{store.LocalHostID: engine}}}
+			}
+			if !c.operation(ctx) {
+				t.Fatal("the Create was not processed")
+			}
+			result, err := db.Operation(ctx, op.ID)
+			if err != nil || result.Status != tc.status || result.Target != op.Target {
+				t.Fatalf("operation after the failed Create: %+v, %v", result, err)
+			}
+			if tc.status == "queued" && !strings.HasPrefix(result.Error, "Waiting to confirm the operation outcome") {
+				t.Fatalf("requeued Create did not explain the wait: %q", result.Error)
+			}
+			reservation, err := db.WorkspaceReservation(ctx, w.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			host, err := db.Host(ctx, store.LocalHostID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := store.Resources{CPU: 500, Memory: 512 << 20, Disk: 1 << 30}
+			if tc.released {
+				want = store.Resources{}
+			}
+			if (reservation.Status == "released") != tc.released || host.Reserved != want {
+				t.Fatalf("reservation %s with Host reserved %+v, want released=%v and %+v", reservation.Status, host.Reserved, tc.released, want)
+			}
+			if got := len(engine.containers) != 0; got != tc.candidate {
+				t.Fatalf("failed candidate kept=%v, want %v", got, tc.candidate)
+			}
+		})
 	}
 }

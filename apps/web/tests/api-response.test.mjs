@@ -74,3 +74,18 @@ test("workspace operations require a complete receipt for the requested workspac
   response = Response.json({ data: { ...receipt, status: "succeeded" } }, { status: 202 });
   assert.equal((await submitWorkspaceOperation("/workspaces", "POST", {}, "key")).status, "succeeded");
 });
+
+test("a lost connection reports the control-plane message, and a cancelled read stays cancelled", async (t) => {
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    if (init?.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+    throw new TypeError("Failed to fetch");
+  });
+  const lost = await api("/workspaces").catch(error => error);
+  assert.ok(lost instanceof APIError);
+  assert.equal(lost.message, noResponseMessage);
+  assert.equal(lost.status, 0);
+  assert.ok(mutationOutcomeUnknown(lost), "a request without a reply may still have been applied");
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(api("/workspaces", { signal: controller.signal }), { name: "AbortError" });
+});

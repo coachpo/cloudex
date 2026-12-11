@@ -28,6 +28,18 @@ async page => {
   let accessState;
   let accessError;
   let malformedRebuild;
+  let deleted = false;
+  let deleteBody;
+  let startRequests = 0;
+  let holdOperations = false;
+  const heldOperations = [];
+  let workspaceReads = 0;
+  const missingWorkspace = "Fixture Workspace was not found.";
+  const unknownPath = "/workspaces/unknown-fixture";
+  const deletedPath = "/workspaces/deleted-fixture";
+  const historyUnavailable = "Fixture operation history is unavailable.";
+  let deletedHistoryFails = true;
+  let workspaceReadFails = false;
   const accept = (id, type) => { next = operation(id, type, "queued"); };
   const finish = (status, error) => { history[0] = operation(history[0].id, history[0].type, status, error); };
 
@@ -37,9 +49,28 @@ async page => {
     const request = route.request();
     const endpoint = request.url().slice(api.length);
     const data = (value, status = 200) => route.fulfill({ status, json: { data: value } });
+    const notFound = () => route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: missingWorkspace } } });
     if (endpoint === "/auth/session") return data({ username: "fixture" });
     if (endpoint === "/auth/setup") return data({ required: false });
-    if (endpoint === path) return data(workspace);
+    if (endpoint === unknownPath || endpoint === deletedPath) return notFound();
+    if (endpoint === deletedPath + "/operations") {
+      if (deletedHistoryFails) return route.fulfill({ status: 503, json: { error: { code: "FIXTURE_UNAVAILABLE", message: historyUnavailable } } });
+      return data([{ ...operation("deleted-elsewhere", "delete", "succeeded"), workspace_id: "deleted-fixture" }]);
+    }
+    if (endpoint === path && request.method() === "DELETE") {
+      if (next?.type !== "delete") throw new Error("Unexpected Delete request");
+      deleteBody = request.postDataJSON();
+      history = [next, ...history];
+      next = undefined;
+      return data({ workspace_id: workspace.id, operation_id: history[0].id, status: "queued" }, 202);
+    }
+    if (endpoint === path) {
+      workspaceReads++;
+      if (workspaceReadFails) return route.fulfill({ status: 503, json: { error: { code: "FIXTURE_UNAVAILABLE", message: "Fixture read failed." } } });
+      return deleted ? notFound() : data(workspace);
+    }
+    // The API keeps the operation history of a deleted Workspace and refuses its other resources.
+    if (deleted && endpoint.startsWith(path + "/") && endpoint !== path + "/operations") return notFound();
     if (endpoint === "/hosts/host") return data(host);
     if (endpoint === "/grants") return data({ grants: [] });
     if (endpoint === path + "/grant-binding") return data({ workspace_id: workspace.id, grant_id: "", binding_revision: 0, readiness: "unbound" });
@@ -49,11 +80,15 @@ async page => {
       return data({ has_public_keys: false, host: "127.0.0.1", bind: "127.0.0.1", alias: "fixture", user: "coder",
         project_path: "/workspace/project", ...(accessState ?? { status: workspace.observed_state === "running" ? "ready" : "stopped" }) });
     }
-    if (endpoint === path + "/operations") return data(history);
+    if (endpoint === path + "/operations") {
+      if (holdOperations) return void heldOperations.push(route);
+      return data(history);
+    }
     if (endpoint.startsWith("/operations/") && request.method() === "GET") {
       const current = history.find(entry => endpoint === "/operations/" + entry.id);
       if (current) return data(current);
     }
+    if (request.method() === "POST" && endpoint === path + "/start") startRequests++;
     if (request.method() === "POST" && ["start", "stop", "rebuild", "reset"].some(kind => endpoint === path + "/" + kind)) {
       if (endpoint === path + "/rebuild" && (malformedRebuild || rebuildKeys.length === 1)) {
         rebuildKeys.push(request.headers()["idempotency-key"]);
@@ -293,6 +328,124 @@ async page => {
     finish("failed", unverifiedStart);
     await queued.waitFor({ state: "hidden" });
     await expectOneStartReason("after the delayed operation result arrived");
+
+    // Until the page reads the queued operation, another click must not submit the action again.
+    workspace.observed_state = workspace.desired_state = "stopped";
+    workspace.error = "";
+    accessState = undefined;
+    await page.goto(origin + access);
+    await workspaceState("Stopped").waitFor();
+    const focusedAction = () => page.evaluate(() => document.activeElement?.closest("button")?.textContent ?? document.activeElement?.tagName);
+    const startsBefore = startRequests;
+    accept("held-start", "start");
+    holdOperations = true;
+    await Promise.all([
+      page.waitForResponse(response => response.url() === api + path + "/start" && response.status() === 202),
+      trigger("Start").click(),
+    ]);
+    await trigger("Start").click({ force: true });
+    await page.waitForTimeout(300);
+    if (startRequests !== startsBefore + 1) throw new Error(`Start was submitted ${startRequests - startsBefore} times`);
+    holdOperations = false;
+    for (const held of heldOperations.splice(0)) await held.fulfill({ status: 200, json: { data: history } });
+    await queued.waitFor();
+    if (await alert(rejected).count()) throw new Error("A repeated Start was refused as busy");
+
+    // Start and Stop replace each other. Focus moves to the action that took the place of the focused one.
+    workspace.observed_state = workspace.desired_state = "running";
+    finish("succeeded");
+    await trigger("Stop").waitFor();
+    if (await focusedAction() !== "Stop") throw new Error("Focus was lost after Start: " + await focusedAction());
+    // Stop is available only once the operation list no longer reports the Start as active.
+    await queued.waitFor({ state: "hidden" });
+    await page.locator("button[aria-disabled=false]").filter({ hasText: /^Stop$/ }).waitFor();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor();
+    accept("keyboard-stop", "stop");
+    await dialog.getByRole("button", { name: "Stop", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await queued.waitFor();
+    if (await focusedAction() !== "Stop") throw new Error("Focus did not return to Stop after the dialog: " + await focusedAction());
+    workspace.observed_state = workspace.desired_state = "stopped";
+    finish("succeeded");
+    await trigger("Start").waitFor();
+    await page.waitForFunction(() => document.activeElement !== document.body);
+    if (await focusedAction() !== "Start") throw new Error("Focus was lost after Stop: " + await focusedAction());
+    // Another client starts the Workspace. The action that received focus is replaced again.
+    workspace.observed_state = workspace.desired_state = "running";
+    await trigger("Stop").waitFor();
+    await page.waitForFunction(() => document.activeElement !== document.body, null, { timeout: 5000 });
+    if (await focusedAction() !== "Stop") throw new Error("Focus was lost after the second replacement: " + await focusedAction());
+    workspace.observed_state = workspace.desired_state = "stopped";
+
+    await page.goto(origin + settings);
+    const deleteAction = "Delete workspace";
+    const expectDeleteBody = purge => {
+      const sent = JSON.stringify(deleteBody);
+      if (sent !== JSON.stringify({ confirm: workspace.id, purge })) throw new Error("Delete sent " + sent);
+    };
+    // The Workspace read can return 404 before the operation list reports the completed Delete.
+    await page.evaluate(missing => {
+      window.missingAlerts = 0;
+      new MutationObserver(() => {
+        if ([...document.querySelectorAll("[role=alert]")].some(alert => alert.textContent.includes(missing))) window.missingAlerts++;
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    }, missingWorkspace);
+    accept("deleted-in-page", "delete");
+    await submit(deleteAction);
+    await queued.waitFor();
+    expectDeleteBody(false);
+    history[0] = operation("deleted-in-page", "delete", "running");
+    deleted = true;
+    await page.waitForURL(origin + "/workspaces", { timeout: 5000 });
+    if (await page.evaluate(() => window.missingAlerts)) throw new Error("The deleted Workspace was announced as a failed request");
+
+    // Changing view or reloading loses the in-page receipt. The page must still settle when the Delete completes.
+    deleted = false;
+    finish("succeeded");
+    await page.goto(origin + settings);
+    accept("deleted-after-reload", "delete");
+    await trigger(deleteAction).click();
+    await dialog.getByRole("checkbox", { name: "Permanently delete project files and SSH host keys" }).check();
+    await dialog.getByRole("button", { name: deleteAction, exact: true }).click();
+    await queued.waitFor();
+    expectDeleteBody(true);
+    workspace.observed_state = "deleting";
+    await page.goto(origin + access);
+    await workspaceState("Deleting").waitFor();
+    history[0] = operation("deleted-after-reload", "delete", "succeeded");
+    deleted = true;
+    await page.getByText("Workspace deleted.", { exact: true }).waitFor({ timeout: 5000 });
+    if (await trigger("Rebuild").count() || await page.getByText(/Lifecycle operation:/).count()) {
+      throw new Error("The deleted Workspace kept its lifecycle controls");
+    }
+    if (await alert(missingWorkspace).count()) throw new Error("The deleted Workspace was announced as a failed request");
+    const reads = workspaceReads;
+    await page.clock.fastForward(10_000);
+    await page.waitForTimeout(500);
+    if (workspaceReads !== reads) throw new Error("The page kept polling the deleted Workspace");
+    // A later failed read, such as after the connection drops, must not bring back the deleted record.
+    workspaceReadFails = true;
+    const failedRead = page.waitForResponse(response => response.url() === api + path && response.status() === 503);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+    await failedRead;
+    await page.waitForTimeout(1500);
+    if (await trigger("Rebuild").count()) throw new Error("A failed read brought back the deleted Workspace");
+    await page.getByText("Workspace deleted.", { exact: true }).waitFor();
+    workspaceReadFails = false;
+
+    await page.goto(origin + unknownPath);
+    await page.getByRole("heading", { level: 1, name: "Page not found" }).waitFor({ timeout: 5000 });
+    await page.getByRole("link", { name: "Return to workspaces" }).waitFor();
+
+    // Without the operation history the page cannot tell a deleted Workspace from an unknown ID.
+    await page.goto(origin + deletedPath);
+    const historyFailure = alert(historyUnavailable);
+    await historyFailure.waitFor({ timeout: 5000 });
+    if (await page.getByText("Page not found").count()) throw new Error("A failed history read was reported as an unknown Workspace");
+    deletedHistoryFails = false;
+    await historyFailure.getByRole("button", { name: "Retry" }).click();
+    await page.getByText("Workspace deleted.", { exact: true }).waitFor({ timeout: 5000 });
   } finally {
     await page.unroute(pattern);
   }

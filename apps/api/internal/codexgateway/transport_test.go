@@ -372,6 +372,109 @@ func TestGatewayUnknownSubmissionSurvivesRestartAndSSEFallback(t *testing.T) {
 	}
 }
 
+func TestGatewayTurnStateAfterRestart(t *testing.T) {
+	forwarded := make(chan string, 4)
+	upstream := transportCatalog(t, codexupstream.ChannelCodex, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(string(body), "function_call_output") {
+			forwarded <- r.Header.Get(turnStateHeader)
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", transportTerminal)
+			return
+		}
+		turn := "first"
+		if strings.Contains(string(body), "second turn") {
+			turn = "second"
+		}
+		w.Header().Set(turnStateHeader, "upstream-state-"+turn)
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_%s\",\"name\":\"test\",\"arguments\":\"{}\"}}\n\n", turn)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", transportTerminal)
+	})
+	adapter := transportAdapter(t, codexupstream.ChannelCodex, upstream.URL, upstream.Client())
+	f := newTransportFixture(t, adapter)
+	w, token := f.workspace("turn state", f.grant(adapter))
+	post := func(f *transportFixture, thread, turn, state, input string) (*http.Response, string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"model":%q,"store":false,"stream":true,"input":%s}`, transportModel, input)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.server.URL+GatewayPath+"/responses", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = transportHeaders(token)
+		req.Header.Set("Thread-Id", thread)
+		req.Header.Set(turnMetadataHeader, fmt.Sprintf(`{"thread_id":%q,"turn_id":%q}`, thread, turn))
+		if state != "" {
+			req.Header.Set(turnStateHeader, state)
+		}
+		resp, err := f.server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		output, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, string(output)
+	}
+	message := func(text string) string { return fmt.Sprintf(`{"role":"user","type":"message","content":%q}`, text) }
+	toolResult := func(text, call string) string {
+		return `[` + message(text) + `,{"type":"function_call","call_id":"` + call + `","name":"test","arguments":"{}"},` +
+			`{"type":"function_call_output","call_id":"` + call + `","output":"tool result"}]`
+	}
+	expectForwarded := func(want string) {
+		t.Helper()
+		select {
+		case got := <-forwarded:
+			if got != want {
+				t.Fatalf("upstream received turn state %q, want %q", got, want)
+			}
+		default:
+			t.Fatal("the tool result did not reach the upstream")
+		}
+	}
+
+	resp, body := post(f, "test-thread", "first-turn", "", `[`+message("first turn")+`]`)
+	key := resp.Header.Get(turnStateHeader)
+	if resp.StatusCode != http.StatusOK || key == "" || key == "upstream-state-first" {
+		t.Fatalf("first turn: %d key=%q %s", resp.StatusCode, key, body)
+	}
+	if resp, body := post(f, "other-thread", "other-turn", key, `[`+message("other conversation")+`]`); resp.StatusCode != http.StatusConflict ||
+		!strings.Contains(body, "invalid_turn_state") {
+		t.Fatalf("another thread used the turn state: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := post(f, "test-thread", "first-turn", key, toolResult("first turn", "call_first")); resp.StatusCode != http.StatusOK {
+		t.Fatalf("tool result in the same turn: %d %s", resp.StatusCode, body)
+	}
+	expectForwarded("upstream-state-first")
+
+	resp, body = post(f, "test-thread", "second-turn", "", `[`+message("second turn")+`]`)
+	key = resp.Header.Get(turnStateHeader)
+	if resp.StatusCode != http.StatusOK || key == "" {
+		t.Fatalf("second turn: %d key=%q %s", resp.StatusCode, key, body)
+	}
+	f.service.Close()
+	restarted := newTransportFixtureWithDB(t, f.db, f.service.key, adapter)
+	previous, err := f.db.WorkspaceCredential(t.Context(), w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := restarted.service.workspaceState(w.ID)
+	if err := restarted.service.confirmInstallation(t.Context(), state, state.verification, previous); err != nil {
+		t.Fatal(err)
+	}
+	// The restarted process no longer knows the key. The turn continues without it.
+	if resp, body := post(restarted, "test-thread", "second-turn", key, toolResult("second turn", "call_second")); resp.StatusCode != http.StatusOK ||
+		!strings.Contains(body, "response.completed") {
+		t.Fatalf("tool result after a control-plane restart: %d %s", resp.StatusCode, body)
+	}
+	expectForwarded("")
+}
+
 type fixtureTrip func(r *http.Request) (*http.Response, error)
 
 func (f fixtureTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

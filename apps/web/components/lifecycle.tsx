@@ -1,7 +1,7 @@
 "use client";
 
 import { useT } from "@/components/i18n-provider";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -44,15 +44,21 @@ export function Lifecycle({workspace, busy, failure: latestFailure, onSubmit, on
       submitWorkspaceOperation(wsPath(body.confirm) + (kind === "delete" ? "" : "/" + kind),
         kind === "delete" ? "DELETE" : "POST", body, key, body.confirm),
     onSuccess: (result, {kind, key}) => {
+      onQueued({ key, kind, result });
       client.invalidateQueries({queryKey:["workspaces"]});
-      client.invalidateQueries({queryKey:["operations"]});
-      client.invalidateQueries({queryKey:["workspace",workspace.id]});
       client.invalidateQueries({queryKey:["access",workspace.id]});
       client.invalidateQueries({queryKey: bindingKey});
       if (kind === "delete") client.invalidateQueries({queryKey: grantsQuery.queryKey});
-      onQueued({ key, kind, result });
+      // Stay pending until the page has read the queued operation. Until then
+      // the actions look idle, and another click would be refused as busy.
+      return Promise.all([
+        client.invalidateQueries({queryKey:["operations"]}),
+        client.invalidateQueries({queryKey:["workspace",workspace.id]}),
+      ]);
     },
   });
+  const actions = useRef<HTMLDivElement>(null);
+  const focusedAction = useRef<HTMLElement | null>(null);
   const state = workspaceState(workspace);
   const request = mutation.variables;
   const failure = latestFailure && destructive === (latestFailure.kind === "reset") ? latestFailure : undefined;
@@ -61,6 +67,13 @@ export function Lifecycle({workspace, busy, failure: latestFailure, onSubmit, on
   const uncertainRequest = mutationOutcomeUnknown(mutation.error) ? request : undefined;
   const disabled = busy || mutation.isPending || !!uncertainRequest;
   const awaitingCredential = (kind: Kind) => (savingGrant || savingCredential) && (kind === "rebuild" || kind === "reset");
+  useEffect(() => {
+    // Start and Stop replace each other when the state changes. Keep keyboard
+    // focus on the action that took the place of the one that had it.
+    const replaced = focusedAction.current?.isConnected === false && document.activeElement === document.body;
+    focusedAction.current = null;
+    if (replaced) actions.current?.querySelector<HTMLElement>("button")?.focus();
+  }, [state]);
   function submit(request: LifecycleRequest) {
     onSubmit(request.key);
     mutation.mutate(request);
@@ -73,8 +86,11 @@ export function Lifecycle({workspace, busy, failure: latestFailure, onSubmit, on
       body: {confirm: workspace.id, purge: kind === "delete" && purge},
     });
   }
+  // Triggers stay focusable while unavailable, so focus can return to them.
   const confirm = (kind: Exclude<Kind,"start">) => <AlertDialog key={kind} onOpenChange={open=>{if(open)setPurge(false);}}>
-    <AlertDialogTrigger asChild><Button type="button" variant={destructive ? "destructive" : "outline"} disabled={disabled || awaitingCredential(kind)}>{t(labels[kind])}</Button></AlertDialogTrigger>
+    <AlertDialogTrigger asChild><Button type="button" variant={destructive ? "destructive" : "outline"} className="aria-disabled:opacity-50"
+      aria-disabled={disabled || awaitingCredential(kind)}
+      onClick={event => { if (disabled || awaitingCredential(kind)) event.preventDefault(); }}>{t(labels[kind])}</Button></AlertDialogTrigger>
     <AlertDialogContent>
       <AlertDialogHeader><AlertDialogTitle>{t("lifecycleConfirm", { action: t(labels[kind]), name: workspace.name })}</AlertDialogTitle>
         <AlertDialogDescription>{t(effects[kind])}</AlertDialogDescription></AlertDialogHeader>
@@ -86,11 +102,12 @@ export function Lifecycle({workspace, busy, failure: latestFailure, onSubmit, on
     </AlertDialogContent>
   </AlertDialog>;
   return <div className="grid gap-3">
-    <div className="actions">
+    <div className="actions" ref={actions} onFocus={event => { focusedAction.current = event.target; }}>
       {destructive ? <>{confirm("reset")}{confirm("delete")}</> : <>
         {(state==="running" || state==="paused") && confirm("stop")}
         {state==="stopped" && !!workspace.generation &&
-          <Button type="button" variant="outline" disabled={disabled || startBlocked} onClick={()=>queue("start")}>{t("start")}</Button>}
+          <Button type="button" variant="outline" className="aria-disabled:opacity-50" aria-disabled={disabled || startBlocked}
+            onClick={()=>{ if (!startBlocked) queue("start"); }}>{t("start")}</Button>}
         {confirm("rebuild")}
       </>}
     </div>

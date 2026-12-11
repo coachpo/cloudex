@@ -16,3 +16,24 @@ test("SSH host registration and host status show the specific failure in the sel
   assert.equal(new Set(translated).size, 3);
   assert.match(localizeSSHMessage("zh-CN", "SSH host key has changed"), /指纹|密钥/);
 });
+
+test("an Agent Host that cannot reach Docker shows the reason in the selected language", () => {
+  const original = "The Host Agent cannot access Docker. Check the Docker daemon and the socket mounted into the Agent.";
+  assert.match(localizeSSHMessage("zh-CN", original), /\p{Script=Han}/u);
+  assert.equal(localizeSSHMessage("en", original), original);
+});
+
+test("authorization and provider failures from the control plane show in the selected language", () => {
+  const failures = {
+    grant_exists: "This identity already has a grant for this registration and workspace.",
+    binding_conflict: "The binding or target grant changed. Reload the binding and try again.",
+    no_compatible_models: "The grant's directory has no model compatible with Codex 0.172.0.",
+    upstream_unavailable: "The selected grant could not complete the catalog step.",
+    rate_limited: "The selected grant could not complete the catalog step.",
+    authorization_rejected: "The selected grant could not complete the route step.",
+  };
+  for (const [code, original] of Object.entries(failures)) {
+    assert.match(localizeProblem("zh-CN", code, original), /\p{Script=Han}/u, code);
+    assert.equal(localizeProblem("en", code, original), original, code);
+  }
+});

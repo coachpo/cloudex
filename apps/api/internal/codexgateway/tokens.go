@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -89,7 +90,7 @@ func (s *Service) currentToken(ctx context.Context, id string, epoch int64) (sto
 	if epoch != g.GrantEpoch {
 		return g, codexupstream.Grant{}, errGrantMoved
 	}
-	if tokenNeedsRefresh(g, time.Now()) {
+	if due, _ := s.refreshDue(g, time.Now()); due {
 		result := s.refreshes.DoChan(id+":"+strconv.FormatInt(epoch, 10), func() (any, error) {
 			work, cancel := context.WithTimeout(s.ctx, 35*time.Second)
 			defer cancel()
@@ -143,7 +144,8 @@ func (s *Service) refresh(ctx context.Context, id string, epoch int64) error {
 		state.fence.Unlock()
 		return err
 	}
-	if !tokenNeedsRefresh(g, time.Now()) {
+	due, forced := s.refreshDue(g, time.Now())
+	if !due {
 		state.fence.Unlock()
 		return nil
 	}
@@ -162,6 +164,12 @@ func (s *Service) refresh(ctx context.Context, id string, epoch int64) error {
 	state.fence.Unlock()
 	if err != nil {
 		return err
+	}
+	if forced {
+		slog.Info("upstream rejected the access token; refreshing the grant once", "grant", id)
+		state.mu.Lock()
+		state.forced, state.rejected = tokenMark{epoch, g.TokenVersion}, tokenMark{}
+		state.mu.Unlock()
 	}
 
 	client := s.clients[g.Channel]
@@ -256,6 +264,6 @@ func (s *Service) failRefresh(ctx context.Context, g store.Grant, status, reason
 	if status != store.GrantActive {
 		s.cancelAdmissions("", g.ID)
 	}
-	g.Status = status
+	g.Status, g.Reason = status, reason
 	return checkGrant(g)
 }

@@ -116,9 +116,15 @@ func (c *Client) readAccessTokenClaims(token string) (tokenClaims, bool) {
 	return claims, true
 }
 
+// issuerClockSkew tolerates a control-plane clock that trails the issuer's,
+// for example in a Docker VM after its host slept. Tokens come straight from
+// the issuer over TLS.
+const issuerClockSkew = 2 * time.Minute
+
 func validTokenTimes(claims tokenClaims) bool {
-	now := time.Now().Unix()
-	return claims.NotBefore <= now && claims.Expires > now && claims.Expires <= lastRFC3339UnixSecond
+	now := time.Now()
+	return claims.NotBefore <= now.Add(issuerClockSkew).Unix() && claims.Expires > now.Unix() &&
+		claims.Expires <= lastRFC3339UnixSecond
 }
 
 func decodeJWTPart(part string, value any) bool {

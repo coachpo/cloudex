@@ -29,7 +29,7 @@ Create、Start、Rebuild 或 Reset 成功后，新运行实例重新取得凭据
 
 ## Git 快照
 
-运行中 Workspace 的快照显示当前提交、工作树状态和已跟踪文件相对 `HEAD` 的补丁。未跟踪文件仅列出路径。快照会标记输出截断，完整内容可在终端用 Git 查看。[快照格式与上限](../docker/workspace-control.py)
+运行中 Workspace 的快照显示当前提交、工作树状态和已跟踪文件相对 `HEAD` 的补丁。快照不写入 Git 索引，不会让同时运行的 Git 命令因 `index.lock` 失败。未跟踪文件仅列出路径。快照会标记输出截断，完整内容可在终端用 Git 查看。[快照格式与上限](../docker/workspace-control.py)
 
 ## 实时指标
 

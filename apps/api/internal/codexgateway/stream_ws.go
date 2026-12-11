@@ -92,6 +92,9 @@ func (g *gatewayTransport) openWebSocket(w http.ResponseWriter, r *http.Request,
 		var refusal *codexupstream.UpstreamError
 		errors.As(err, &refusal)
 		status := response.StatusCode
+		if status == http.StatusUnauthorized {
+			g.service.tokenRejected(a.Grant.ID, a.Grant.GrantEpoch, upstream.TokenVersion)
+		}
 		canFallback := status == http.StatusSwitchingProtocols || canFallbackOnUpgradeStatus(status)
 		if upstream.Client.Channel() == codexupstream.ChannelChatGPT && status == http.StatusForbidden &&
 			refusal != nil && refusal.Code == "subscription_sharing_route_not_supported" {

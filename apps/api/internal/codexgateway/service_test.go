@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +22,7 @@ import (
 	"github.com/coachpo/cloudex/apps/api/internal/codexupstream"
 	"github.com/coachpo/cloudex/apps/api/internal/runtime"
 	"github.com/coachpo/cloudex/apps/api/internal/store"
+	"github.com/coder/websocket"
 )
 
 type grantTestHost struct {
@@ -67,6 +71,7 @@ func testGrantGateway(t *testing.T, upstream string) (Config, *Service) {
 	config := codexupstream.ChatGPTConfig()
 	if upstream != "" {
 		config.Issuer, config.TokenURL, config.DiscoveryURL = upstream, upstream+"/token", upstream+"/discovery"
+		config.ModelsURL, config.ResponsesURL = upstream+"/models", upstream+"/responses"
 	}
 	client, err := codexupstream.New(config)
 	if err != nil {
@@ -338,6 +343,241 @@ func TestGatewayInstallationRecoveryAndOriginChange(t *testing.T) {
 		t.Fatalf("stale instance affected the current credential: %v", err)
 	}
 	live.Release()
+}
+
+func TestGatewayRefreshFailureKeepsOrStopsGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		left    time.Duration // access token lifetime left when the refresh starts
+		respond func(http.ResponseWriter)
+		status  string
+		reason  string
+		code    string // gateway error code from Upstream, empty when the current token is served
+	}{
+		{name: "rate limited while the token is valid", left: 30 * time.Second,
+			respond: func(w http.ResponseWriter) {
+				w.Header().Set("Retry-After", "30")
+				w.WriteHeader(http.StatusTooManyRequests)
+			},
+			status: store.GrantActive, reason: "refresh_temporarily_unavailable"},
+		{name: "unavailable after the token expired", left: -time.Minute,
+			respond: func(w http.ResponseWriter) {
+				w.Header().Set("Retry-After", "30")
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+			status: store.GrantActive, reason: "refresh_temporarily_unavailable", code: "refresh_unavailable"},
+		{name: "registration rejected", left: 30 * time.Second,
+			respond: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":"invalid_client"}`)
+			},
+			status: store.GrantReauthRequired, reason: "invalid_client", code: "invalid_client"},
+		{name: "server error without retry advice", left: 30 * time.Second,
+			respond: func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) },
+			status:  store.GrantReauthRequired, reason: "refresh_outcome_unknown", code: "reauth_required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var exchanges atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				exchanges.Add(1)
+				_ = r.ParseForm()
+				tc.respond(w)
+			}))
+			t.Cleanup(upstream.Close)
+			_, s := testGrantGateway(t, upstream.URL)
+			// The store keeps whole seconds.
+			grant := seedTestGrant(t, s, "a", time.Now().Add(tc.left).Truncate(time.Second))
+			admission := installedTestAdmission(t, s, grant, "refreshing")
+			ctx := t.Context()
+			for attempt := range 2 {
+				up, err := s.Upstream(ctx, admission)
+				var failure *Error
+				switch {
+				case tc.code == "" && (err != nil || up.Token.AccessToken != "earlier-a"):
+					t.Fatalf("attempt %d did not serve the still valid token: %v", attempt+1, err)
+				case tc.code != "" && (!errors.As(err, &failure) || failure.Code != tc.code):
+					t.Fatalf("attempt %d returned %v, want %s", attempt+1, err, tc.code)
+				}
+			}
+			if got := exchanges.Load(); got != 1 {
+				t.Fatalf("the refresh token was sent %d times", got)
+			}
+			stored, err := s.Store.Grant(ctx, grant.ID)
+			if err != nil || stored.Status != tc.status || stored.Reason != tc.reason {
+				t.Fatalf("grant after the failed refresh: %s %q, %v", stored.Status, stored.Reason, err)
+			}
+			if tc.status == store.GrantActive && !stored.RefreshRetryAt.After(time.Now().Add(20*time.Second)) {
+				t.Fatalf("Retry-After was not honored: next refresh at %v", stored.RefreshRetryAt)
+			}
+			// Keeping the grant keeps its Workspace credentials; requiring reauthorization revokes them.
+			revoked := admission.WithWrite(0, func() error { return nil }) != nil
+			if revoked != (tc.status != store.GrantActive) {
+				t.Fatalf("grant status %s left the Workspace credential revoked=%v", tc.status, revoked)
+			}
+		})
+	}
+}
+
+// rejectingUpstream serves a ChatGPT token endpoint, catalog and Responses
+// endpoint. The path rejected refuses the access token "earlier-a" with 401,
+// and also the refreshed one while rejectRefreshed is set.
+func rejectingUpstream(t *testing.T, rejected string, refreshes *atomic.Int32, rejectRefreshed *atomic.Bool) *httptest.Server {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			_ = r.ParseForm()
+			refreshes.Add(1)
+			writeRotatedGrant(w, r.Host, "a")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == rejected && (r.Header.Get("Authorization") == "Bearer earlier-a" || rejectRefreshed.Load()) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"code":"invalid_token","message":"The access token is no longer valid."}}`)
+			return
+		}
+		switch r.URL.Path {
+		case "/models":
+			_, _ = fmt.Fprintf(w, `{"models":[{"slug":%q,"display_name":"Fixture","visibility":"list","shell_type":"unified_exec","base_instructions":"Fixture instructions","supported_reasoning_levels":[],"experimental_supported_tools":[],"support_verbosity":false,"priority":0,"truncation_policy":{"mode":"tokens","limit":10000}}]}`, transportModel)
+		case "/responses":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", transportTerminal)
+		default:
+			t.Errorf("unexpected upstream request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	return upstream
+}
+
+// rejectedTestGrant can be used for an hour, but ChatGPT asks for no refresh
+// in the next 50 minutes.
+func rejectedTestGrant(t *testing.T, s *Service) store.Grant {
+	t.Helper()
+	return persistTestGrant(t, s, codexupstream.ChannelChatGPT, codexupstream.Grant{
+		ClientID: "registration-a", Subject: "a", Resource: codexupstream.ChatGPTResource,
+		Scopes:            []string{"offline_access", "resource.invoke", "chatgpt.tokens.use.direct"},
+		ExpiresAt:         time.Now().Add(time.Hour).Truncate(time.Second),
+		EarliestRefreshAt: time.Now().Add(50 * time.Minute).Unix(),
+		AccessToken:       "earlier-a", RefreshToken: "renewable-a",
+	})
+}
+
+func TestGatewayRefreshesOnceAfterUpstreamRejectsToken(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		rejectRefreshed bool
+		afterRejection  int // HTTP status of the request after the rejection
+	}{
+		{name: "the refreshed token is accepted", afterRejection: http.StatusOK},
+		{name: "the refreshed token is rejected too", rejectRefreshed: true, afterRejection: http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var refreshes atomic.Int32
+			var rejectRefreshed atomic.Bool
+			rejectRefreshed.Store(tc.rejectRefreshed)
+			upstream := rejectingUpstream(t, "/models", &refreshes, &rejectRefreshed)
+			_, s := testGrantGateway(t, upstream.URL)
+			grant := rejectedTestGrant(t, s)
+			a := installedTestAdmission(t, s, grant, "rejected")
+			ctx := t.Context()
+			catalog := func() int {
+				t.Helper()
+				up, err := s.Upstream(ctx, a)
+				if err == nil {
+					_, err = s.Models(ctx, a, up)
+				}
+				status, _ := gatewayErrorDetails(err)
+				if err == nil {
+					status = http.StatusOK
+				}
+				return status
+			}
+			if status := catalog(); status != http.StatusUnauthorized || refreshes.Load() != 0 {
+				t.Fatalf("rejected catalog read: status %d after %d refreshes", status, refreshes.Load())
+			}
+			// The next request refreshes before ChatGPT's earliest refresh time.
+			if status := catalog(); status != tc.afterRejection || refreshes.Load() != 1 {
+				t.Fatalf("catalog read after the rejection: status %d after %d refreshes", status, refreshes.Load())
+			}
+			// A token from the forced refresh is not refreshed early again.
+			for range 2 {
+				if status := catalog(); status != tc.afterRejection {
+					t.Fatalf("later catalog read: status %d", status)
+				}
+			}
+			if got := refreshes.Load(); got != 1 {
+				t.Fatalf("the grant was refreshed %d times, want once", got)
+			}
+			stored, err := s.Store.Grant(ctx, grant.ID)
+			if err != nil || stored.Status != store.GrantActive || stored.TokenVersion != grant.TokenVersion+1 {
+				t.Fatalf("grant after the forced refresh: %s version %d, %v", stored.Status, stored.TokenVersion, err)
+			}
+		})
+	}
+}
+
+func TestGatewayRefreshesAfterResponsesRejectToken(t *testing.T) {
+	for _, mode := range []string{"sse", "websocket"} {
+		t.Run(mode, func(t *testing.T) {
+			var refreshes atomic.Int32
+			var rejectRefreshed atomic.Bool
+			upstream := rejectingUpstream(t, "/responses", &refreshes, &rejectRefreshed)
+			_, s := testGrantGateway(t, upstream.URL)
+			grant := rejectedTestGrant(t, s)
+			w, info, host := runningWithTestGrant(t, s, grant, "rejected-"+mode)
+			if err := s.ReconcileGateway(t.Context(), w, info, host); err != nil {
+				t.Fatal(err)
+			}
+			gateway := httptest.NewServer(s.GatewayHandler())
+			t.Cleanup(gateway.Close)
+			submit := func(turn string) (int, string) {
+				t.Helper()
+				headers := transportHeaders(host.active.Token)
+				headers.Set(turnMetadataHeader, fmt.Sprintf(`{"thread_id":"test-thread","turn_id":%q}`, turn))
+				if mode == "websocket" {
+					conn, resp, err := websocket.Dial(t.Context(), gateway.URL+GatewayPath+"/responses",
+						&websocket.DialOptions{HTTPClient: gateway.Client(), HTTPHeader: headers})
+					if err == nil {
+						conn.CloseNow()
+						t.Fatal("the fixture upstream accepted a WebSocket")
+					}
+					if resp == nil {
+						t.Fatal(err)
+					}
+					return resp.StatusCode, err.Error()
+				}
+				body := fmt.Sprintf(`{"model":%q,"store":false,"stream":true,"input":%s}`, transportModel, transportInput)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, gateway.URL+GatewayPath+"/responses", strings.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header = headers
+				resp, err := gateway.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				output, _ := io.ReadAll(resp.Body)
+				return resp.StatusCode, string(output)
+			}
+			// Reading the catalog succeeds; the Responses endpoint refuses the token.
+			if status, body := submit("first-turn"); status != http.StatusUnauthorized || refreshes.Load() != 0 {
+				t.Fatalf("rejected turn: %d %s after %d refreshes", status, body, refreshes.Load())
+			}
+			// The fixture speaks only HTTP streaming, so an accepted WebSocket
+			// handshake falls back with 426 instead of 401.
+			want := http.StatusOK
+			if mode == "websocket" {
+				want = http.StatusUpgradeRequired
+			}
+			if status, body := submit("second-turn"); status != want || refreshes.Load() != 1 {
+				t.Fatalf("turn after the rejection: %d %s after %d refreshes", status, body, refreshes.Load())
+			}
+		})
+	}
 }
 
 func writeRotatedGrant(w http.ResponseWriter, host, identity string) {

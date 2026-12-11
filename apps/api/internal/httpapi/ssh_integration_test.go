@@ -306,6 +306,7 @@ command -v codex
 test ! -r /var/lib/cloudex-ssh/ssh_host_ed25519_key
 test ! -w /run/cloudex-ssh/authorized_keys
 test "$(stat -c '%u:%g:%a' /run/cloudex-ssh/authorized_keys)" = 0:0:644
+test "$(locale charmap)" = UTF-8
 printf kept >/workspace/project/ssh-fixture
 printf kept >~/.ssh-lifecycle-fixture
 '`)

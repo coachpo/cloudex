@@ -43,7 +43,12 @@ type grantState struct {
 	mu    sync.Mutex
 	route routeSnapshot
 	model modelSnapshot
+	// rejected is the token version the upstream refused; forced is the
+	// version whose refresh that refusal forced.
+	rejected, forced tokenMark
 }
+
+type tokenMark struct{ epoch, version int64 }
 
 type workspaceState struct {
 	fence        sync.RWMutex
@@ -285,6 +290,9 @@ func (s *Service) upstream(ctx context.Context, grantID string, epoch int64) (Up
 	if route.epoch != g.GrantEpoch || route.version != g.TokenVersion {
 		value, err := client.ResolveRoute(ctx, token)
 		if err != nil {
+			if unauthorized(err) {
+				s.tokenRejected(grantID, g.GrantEpoch, g.TokenVersion)
+			}
 			return Upstream{}, redactUpstreamError(err, token)
 		}
 		route = routeSnapshot{epoch: g.GrantEpoch, version: g.TokenVersion, route: value}
@@ -311,6 +319,9 @@ func (s *Service) models(ctx context.Context, id string, epoch int64, upstream U
 	}
 	catalog, err := upstream.Client.ListModels(ctx, upstream.Token, upstream.Route)
 	if err != nil {
+		if unauthorized(err) {
+			s.tokenRejected(id, epoch, upstream.TokenVersion)
+		}
 		return codexupstream.Catalog{}, redactUpstreamError(err, upstream.Token)
 	}
 	if len(catalog.Slugs) == 0 {
@@ -322,6 +333,41 @@ func (s *Service) models(ctx context.Context, id string, epoch int64, upstream U
 	}
 	state.mu.Unlock()
 	return catalog, nil
+}
+
+func unauthorized(err error) bool {
+	var upstream *codexupstream.UpstreamError
+	return errors.As(err, &upstream) && upstream.StatusCode == http.StatusUnauthorized
+}
+
+// tokenRejected records that the upstream refused an access token before
+// accepting any work, for example after the account signed out everywhere.
+// The next request refreshes the grant once, even before the channel's
+// earliest refresh time. A token from that refresh, or one whose forced
+// refresh failed, is not refreshed early again.
+func (s *Service) tokenRejected(id string, epoch, version int64) {
+	state := s.grantState(id)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.forced.epoch == epoch && (state.forced.version == version || state.forced.version+1 == version) {
+		return
+	}
+	state.rejected = tokenMark{epoch, version}
+}
+
+// refreshDue reports whether g needs a refresh now. forced is set when only
+// an upstream refusal of the current token makes the refresh due.
+func (s *Service) refreshDue(g store.Grant, now time.Time) (due, forced bool) {
+	if tokenNeedsRefresh(g, now) {
+		return true, false
+	}
+	state := s.grantState(g.ID)
+	state.mu.Lock()
+	rejected := state.rejected == tokenMark{g.GrantEpoch, g.TokenVersion}
+	state.mu.Unlock()
+	// A known refresh backoff still applies.
+	forced = rejected && !now.Before(g.RefreshRetryAt)
+	return forced, forced
 }
 
 func (s *Service) Models(ctx context.Context, a *Admission, upstream Upstream) (codexupstream.Catalog, error) {
