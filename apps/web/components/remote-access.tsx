@@ -45,10 +45,9 @@ export function RemoteAccess({query:q,id,generation,running,reportedStartReason}
           [t("workspaceFingerprint"),access.fingerprint&&<code>{access.fingerprint}</code>],
           [t("gatewayFingerprint"),access.gateway_fingerprint&&<code>{access.gateway_fingerprint}</code>],
         ]}/>
-        {repeatsStartFailure ? checkFailed && <div className="actions">
-          <Button type="button" variant="outline" size="xs" onClick={retry}>{t("retry")}</Button>
-        </div> : checkFailed ? <Notice error={q.error ?? new Error(localizeSSHMessage(locale, access.message || "") || t("sshVerificationFailed"))}
-          retry={retry}/> : access.message && <p className="muted" role="status">{localizeSSHMessage(locale, access.message)}</p>}
+        {checkFailed ? <Notice error={q.error ?? new Error(localizeSSHMessage(locale, access.message || "") || t("sshVerificationFailed"))}
+          detailAlreadyShown={repeatsStartFailure} retry={retry}/> :
+          !repeatsStartFailure && access.message && <p className="muted" role="status">{localizeSSHMessage(locale, access.message)}</p>}
         {!access.has_public_keys && <p className="notice warn"><KeyRound aria-hidden="true"/><span className="notice-body"><Translation id="workspaceAddSSHKey" values={{ settings: <Link className="link" href="/settings#ssh-keys">{t("sshPublicKeys")}</Link> }}/></span></p>}
         {access.has_public_keys && access.ssh_config && <div className="grid gap-2">
           <p className="muted"><Translation id="testSshHint" values={{ command: <code className="wide-code">ssh {access.alias}</code> }}/></p>

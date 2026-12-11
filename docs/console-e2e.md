@@ -34,6 +34,7 @@
 | [Rebuild / Reset 失败反馈](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Workspace Settings 确认 Reset，模拟 `202` 后同一操作因缺镜像失败，并保持 Workspace 为 `running`。夹具同时返回无关失败记录。在同页页首提交 Rebuild 并模拟成功，再从 Access 页页首分别模拟 Rebuild 提交时拒绝和接受后失败。 | 发起页显示本次操作的失败及缺镜像原因，Workspace 继续显示 `Running`。其他和更早的失败不出现。发起新操作后撤下旧提示，成功不产生错误提示，提交时的拒绝仍显示。 |
 | [Start / Stop 失败反馈](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Workspace Access 页分别发起 Start 和 Stop，模拟返回 `202` 后操作失败，Workspace 保持原状态，同时返回无关的同类失败。分别重试并模拟成功。在 Terminal 页另模拟无法确认 Start 结果，先让操作和 Workspace 报告相同原因，再让 Workspace 报告不同的观测结果。 | Access 页显示本次失败的原因，Start 失败仍为 `Stopped`，Stop 失败仍为 `Running`。无关错误不出现，重试清除旧提示。Terminal 页不重复显示同一原因，操作失败与之后不同的观测原因分别可见。 |
 | [Access 的 Start 同因去重](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Access 发起 Start。收到回执后，分别让操作失败和 Workspace/SSH 同因错误先到。保持旧接入响应时改变 Workspace 原因，再让接入报告另一个原因。另让接入请求本身返回带原 Start 文案的 `409`，使用 Retry 后恢复，并保留旧操作记录重载页面。 | 相同原因只显示一次；若操作列表仍显示排队，则不提前提示 Start 失败。接入状态和 Retry 保留，不同的 Workspace 和 SSH 原因分别可见。独立的 `409` 即使同文案仍在 SSH 区域显示。暂停正常轮询后，去重状态与 `409` 状态下的 Retry 均触发接入查询；成功响应清除 `409`。历史 Start 不影响重载后的 SSH 提示。 |
+| [Access Retry 保持焦点](../apps/web/tests/lifecycle-feedback.browser.js) | 保持 Workspace 失败原因和同因的 Access `200` 状态。聚焦 Retry 后连续按两次 Enter，不重新聚焦；两次响应依次为同文案的独立 `409` 和原来的 `200 unavailable`。 | 两次均发出接入 GET，响应后焦点均留在 Retry。`409` 时独立错误单列；恢复后只显示一次同因，SSH 状态仍为 `Unavailable`。 |
 | [排队和 SSH 直连 Host 降级时保留终端](../apps/web/tests/console.browser.js) | 向已连接的模拟 Shell 写入变量，排队 Rebuild，然后将 Host 盘点状态改为 `degraded`。从终端按 Shift+Tab、Enter，再输入字符。取消排队后读回变量。另验证实际断开、容器换代、派发后重新排队及 Host 禁用。 | 原 WebSocket 在排队和降级时均可收发，取消后返回同一 Shell 中的变量。Shift+Tab 仍到达 Reconnect，Enter 不发新请求。实际断开显示 Disconnected，容器换代建立新连接，已派发的操作或 Host 禁用会关闭终端。 |
 | [加载终端时重新核对 Host 状态](../apps/web/tests/console.browser.js) | 暂挂首次连接的 xterm 脚本。将 Host 盘点状态改为 `degraded`，随后放行脚本，再恢复 Host 就绪。 | 脚本加载后仍没有创建 WebSocket。Host 恢复就绪时只建立一次连接。 |
 | [终端首次活动查询失败](../apps/web/tests/console.browser.js) | Workspace 与 Host 均就绪，首次读取 Workspace 操作列表时返回错误。点击 Terminal 中的 Retry 后放行成功响应。 | Terminal 显示请求错误而不是继续显示加载中；查询未成功前不创建 WebSocket，恢复后只建立一条可交互连接。 |
@@ -46,6 +47,8 @@
 | [Codex 网关接入检查](../apps/web/tests/grants.browser.js) | 在 Access 页查看已安装的凭据，执行检查，先返回 `tls_failed`，再重试并返回 `reachable`。从本区打开授权设置。 | 打开页面不触发网关检查。每次手动检查只发出一个请求，依次显示 TLS 排查提示与鉴权成功。授权链接打开同一 Workspace 的绑定设置。 |
 
 ## 当前验收记录
+
+2026-12-11，基于 `cbdabfbf035272ff42273b8aa5f18a2af1ca0bb4` 的未提交工作区，在 Chromium 157.0.8103.15 和本地 Next.js 生产构建上通过 `lifecycle-feedback.browser.js`。同因 `200 → 409 → 200` 往返中，连续按 Enter 都发出接入 GET，两次响应后焦点均留在 Retry。既有 Start/Stop 去重与重载用例仍通过。
 
 2026-12-11，基于 `60a876ee1a297e8628b61dcaec0c8903901487cf` 的未提交工作区，在 Chromium 157.0.8103.15 和本地 Next.js 生产构建上通过 `console.browser.js` 和 `grants.browser.js`。终端首次活动查询返回 `409` 时未拨号，Retry 查询返回 `200` 后建立一条可交互连接，后续查询错误不打断已有连接。Codex 授权首次保存返回 `500` 后，同一尝试保留已核对的身份，第二次保存成功，无需再次登录。
 

@@ -171,16 +171,19 @@ async page => {
     const ssh = page.getByRole("region", { name: "Connect Codex Desktop" });
     const sshRetry = ssh.getByRole("button", { name: "Retry", exact: true });
     const startFailure = page.getByText("Start failed.", { exact: true });
-    const retrySSH = async (beforeRetry = () => {}) => {
+    const retrySSH = async (beforeRetry = () => {}, {
+      status = 200, press = () => sshRetry.press("Enter", { timeout: 5000 }),
+    } = {}) => {
       // Stop the normal polling timer so only the retry control can cause this read.
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
       try {
         beforeRetry();
         const [request] = await Promise.all([
           page.waitForRequest(request => request.url() === api + path + "/access" && request.method() === "GET", { timeout: 5000 }),
-          sshRetry.press("Enter", { timeout: 5000 }),
+          press(),
         ]);
-        if (!(await request.response())?.ok()) throw new Error("Retry did not receive a successful SSH access response");
+        const received = (await request.response())?.status();
+        if (received !== status) throw new Error(`Retry expected SSH access HTTP ${status}, received ${received}`);
       } finally {
         await page.clock.resume();
       }
@@ -206,6 +209,25 @@ async page => {
     await expectOneStartReason("both sources agree");
     await retrySSH();
 
+    const httpFailure = ssh.getByRole("alert").filter({ hasText: unverifiedStart });
+    const expectRetryFocus = async transition => {
+      const focused = await sshRetry.evaluate(button => button === document.activeElement ? "Retry" : document.activeElement?.tagName);
+      if (focused !== "Retry") throw new Error(`SSH Retry lost focus after ${transition}: focused ${focused}`);
+    };
+    // Neither Enter below should refocus the button before dispatching the key.
+    const press = () => page.keyboard.press("Enter");
+    await sshRetry.focus();
+    await retrySSH(() => { accessError = unverifiedStart; }, { status: 409, press });
+    await httpFailure.waitFor();
+    if (await page.getByText(unverifiedStart).count() !== 2) throw new Error("The independent 409 was not reported alongside the Workspace reason");
+    await expectRetryFocus("200 → 409");
+
+    await retrySSH(() => { accessError = undefined; }, { press });
+    await httpFailure.waitFor({ state: "hidden" });
+    await ssh.getByText("Unavailable", { exact: true }).waitFor();
+    await expectOneStartReason("Retry restored the same unavailable response");
+    await expectRetryFocus("409 → 200");
+
     workspace.observed_state = "stopped";
     workspace.error = stoppedOutsideControl;
     await page.getByRole("status").filter({ hasText: stoppedOutsideControl }).waitFor();
@@ -218,7 +240,6 @@ async page => {
     await expectOneStartReason("SSH reports a different reason");
 
     accessError = unverifiedStart;
-    const httpFailure = ssh.getByRole("alert").filter({ hasText: unverifiedStart });
     await httpFailure.waitFor();
     await startFailure.waitFor();
     await retrySSH(() => {
