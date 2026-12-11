@@ -178,7 +178,10 @@ func TestRemovedSSHHostClosesConnectionWithoutDockerWrites(t *testing.T) {
 	}
 	ready := make(chan struct{}, 1)
 	m, err := New(ctx, db, "test-instance", "workspaces", key, agentlink.NewHub(nil, nil, nil, nil),
-		func(context.Context, string, runtime.Engine) { ready <- struct{}{} })
+		func(context.Context, string, runtime.Engine) error {
+			ready <- struct{}{}
+			return nil
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +316,10 @@ func TestInventoryFailurePreservesSessionsAndResyncsOnRecovery(t *testing.T) {
 	s := &session{docker: d, client: &hostssh.Client{Client: &ssh.Client{Conn: conn}}}
 	w := &worker{pollNow: make(chan struct{}, 1)}
 	ready := make(chan struct{}, 2)
-	m := &Manager{db: db, network: "workspaces", hosts: map[string]*worker{h.ID: w}, onReady: func(context.Context, string, runtime.Engine) { ready <- struct{}{} }}
+	m := &Manager{db: db, network: "workspaces", hosts: map[string]*worker{h.ID: w}, onReady: func(context.Context, string, runtime.Engine) error {
+		ready <- struct{}{}
+		return nil
+	}}
 	ticks := make(chan time.Time)
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); m.monitor(ctx, h, w, s, ticks) }()

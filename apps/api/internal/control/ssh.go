@@ -249,10 +249,12 @@ func (c *Control) SyncSSHKeys(ctx context.Context) error {
 	return result
 }
 
-func (c *Control) SyncConnectedHostSSHKeys(ctx context.Context, host string, engine runtime.Engine) {
+func (c *Control) SyncConnectedHostSSHKeys(ctx context.Context, host string, engine runtime.Engine) error {
 	check, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	logError(ctx, "sync SSH public keys on reconnected Host", c.syncHostSSHKeys(check, host, engine))
+	err := c.syncHostSSHKeys(check, host, engine)
+	logError(ctx, "sync SSH public keys on reconnected Host", err)
+	return err
 }
 
 func (c *Control) syncHostSSHKeys(ctx context.Context, host string, engine runtime.Engine) error {

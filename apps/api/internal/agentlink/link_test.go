@@ -77,7 +77,7 @@ func testHub(t *testing.T, disconnected func(context.Context, string)) (*Hub, *h
 	return hub, server, heartbeats
 }
 
-func testHubWithHeartbeat(t *testing.T, heartbeat func(context.Context, string, Inventory, ConfigureAgent) error, disconnected func(context.Context, string), onReady func(context.Context, string, runtime.Engine)) (*Hub, *httptest.Server) {
+func testHubWithHeartbeat(t *testing.T, heartbeat func(context.Context, string, Inventory, ConfigureAgent) error, disconnected func(context.Context, string), onReady func(context.Context, string, runtime.Engine) error) (*Hub, *httptest.Server) {
 	t.Helper()
 	hub := NewHub(func(ctx context.Context) (string, error) {
 		p, ok := grpcpeer.FromContext(ctx)
@@ -651,12 +651,15 @@ func TestReconnectSyncUsesCurrentAgent(t *testing.T) {
 	synced := make(chan error, 4)
 	hub, server := testHubWithHeartbeat(t, func(context.Context, string, Inventory, ConfigureAgent) error {
 		return nil
-	}, nil, func(ctx context.Context, id string, engine runtime.Engine) {
+	}, nil, func(ctx context.Context, id string, engine runtime.Engine) error {
 		if id != host {
-			synced <- fmt.Errorf("unexpected Host %q", id)
-			return
+			err := fmt.Errorf("unexpected Host %q", id)
+			synced <- err
+			return err
 		}
-		synced <- engine.SyncAuthorizedKeys(ctx, container, []string{keys.Load().(string)})
+		err := engine.SyncAuthorizedKeys(ctx, container, []string{keys.Load().(string)})
+		synced <- err
+		return err
 	})
 	connect := func(want string) func() {
 		t.Helper()

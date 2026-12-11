@@ -67,6 +67,7 @@ func TestSSHClientConfigUsesCurrentHostSetting(t *testing.T) {
 func TestSSHClientConfigSeparatesHostAliasFromWorkspaceIdentity(t *testing.T) {
 	const id = "9659fa2a889fc2bbad8ef990a2b45e3a"
 	const identity = "cloudex-" + id
+	const fallbackAlias = "cloudex--" + id
 	for _, tc := range []struct {
 		name  string
 		alias string
@@ -74,15 +75,15 @@ func TestSSHClientConfigSeparatesHostAliasFromWorkspaceIdentity(t *testing.T) {
 		{name: "http-gateway-check", alias: "cloudex-http-gateway-check"},
 		{name: "HTTP_Gateway.Check", alias: "cloudex-http_gateway.check"},
 		{name: "A", alias: "cloudex-a"},
-		{name: "gateway check", alias: "cloudex-9659fa2a"},
-		{name: "工作区", alias: "cloudex-9659fa2a"},
-		{name: "Kelvin", alias: "cloudex-9659fa2a"},
-		{name: "gateway.", alias: "cloudex-9659fa2a"},
-		{name: "gateway_", alias: "cloudex-9659fa2a"},
-		{name: "gateway-", alias: "cloudex-9659fa2a"},
+		{name: "gateway check", alias: fallbackAlias},
+		{name: "工作区", alias: fallbackAlias},
+		{name: "Kelvin", alias: fallbackAlias},
+		{name: "gateway.", alias: fallbackAlias},
+		{name: "gateway_", alias: fallbackAlias},
+		{name: "gateway-", alias: fallbackAlias},
 		// "api" has the gateway Host "cloudex-api-gateway"; a workspace must not reuse it.
-		{name: "api-gateway", alias: "cloudex-9659fa2a"},
-		{name: "API-Gateway", alias: "cloudex-9659fa2a"},
+		{name: "api-gateway", alias: fallbackAlias},
+		{name: "API-Gateway", alias: fallbackAlias},
 		{name: "api-gateway-v2", alias: "cloudex-api-gateway-v2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

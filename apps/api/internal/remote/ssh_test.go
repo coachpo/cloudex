@@ -51,3 +51,22 @@ func TestValidHost(t *testing.T) {
 		t.Fatal("rejected an absolute DNS name")
 	}
 }
+
+func TestWorkspaceSSHAliasesCanCoexist(t *testing.T) {
+	workspaces := []struct{ id, name string }{
+		{"0123456789abcdef0123456789abcdef", "First workspace"},
+		{"0123456789abcdef0123456789abcdee", "Second workspace"},
+		{"abcdef0123456789abcdef0123456789", "01234567"},
+		{"abcdef0123456789abcdef0123456788", "01234567-gateway"},
+	}
+	aliases := make(map[string]string)
+	for _, workspace := range workspaces {
+		alias := HostAlias(workspace.id, workspace.name)
+		for _, host := range []string{alias, alias + GatewayHostSuffix} {
+			if previous, exists := aliases[host]; exists {
+				t.Errorf("workspaces %q and %q share SSH Host %q", previous, workspace.name, host)
+			}
+			aliases[host] = workspace.name
+		}
+	}
+}

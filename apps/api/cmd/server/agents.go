@@ -31,7 +31,7 @@ type agentServices struct {
 	close  func()
 }
 
-func startAgentServices(ctx context.Context, db *store.Store, instance string, key cipher.AEAD, onReady func(context.Context, string, runtime.Engine)) (agentServices, error) {
+func startAgentServices(ctx context.Context, db *store.Store, instance string, key cipher.AEAD, onReady func(context.Context, string, runtime.Engine) error) (agentServices, error) {
 	if err := db.ExpireHostLease(ctx, ""); err != nil {
 		return agentServices{}, err
 	}

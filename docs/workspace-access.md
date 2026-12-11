@@ -4,7 +4,9 @@
 
 使用 SSH 直连 Host 时，客户端仍按 Workspace 的配置连接共享 Gateway。Gateway 经远端宿主机的 SSH 连接转发到目标容器的专用 bridge 地址。添加 Host 时填写的宿主机登录凭据只供控制面使用。Workspace 用户的公钥依然在**设置 → SSH 公钥**管理。[Host 连接条件](operations.md#ssh-直连)
 
-只有 `ready` 表示 Gateway 已核验当前容器的 sshd，并能提供两层主机公钥、指纹和 SSH 配置。客户端仍须自行验证网络与登录。SSH 客户端分别验证 Gateway 和容器的主机密钥。修改控制台的 SSH 主机名后，重新复制配置即可沿用原主机密钥别名。Gateway 对新连接和新转发立即使用当前列表，容器内 sshd 读取下发的文件。在线 Host 上已暂停的容器也接收更新，解除暂停后即可使用当前公钥登录，无需重启。离线 Host 重连后接收当前列表。撤销公钥不结束已建立的 SSH 会话。[状态与返回内容](../apps/api/internal/control/ssh.go) · [客户端连接步骤](operations.md#通过-ssh-连接-workspace)
+只有 `ready` 表示 Gateway 已核验当前容器的 sshd，并能提供两层主机公钥、指纹和 SSH 配置。客户端仍须自行验证网络与登录。SSH 客户端分别验证 Gateway 和容器的主机密钥。修改控制台的 SSH 主机名后，重新复制配置即可沿用原主机密钥别名。Gateway 对新连接和新转发立即使用当前列表，容器内 sshd 读取下发的文件。在线 Host 上已暂停的容器也接收更新，解除暂停后即可使用当前公钥登录，无需重启。离线 Host 重连后接收当前列表；补发失败时，控制面在后续健康检查通过后重试。撤销公钥不结束已建立的 SSH 会话。[状态与返回内容](../apps/api/internal/control/ssh.go) · [客户端连接步骤](operations.md#通过-ssh-连接-workspace)
+
+如果页面显示的 SSH 别名与客户端保存的不一致，重新复制配置并替换对应的两个 `Host` 块。主机密钥别名与客户端 `Host` 名分离，`known_hosts` 不因别名变化而更新。
 
 ## Web Terminal
 

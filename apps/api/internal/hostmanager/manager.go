@@ -24,7 +24,7 @@ type Manager struct {
 	instance, network string
 	key               cipher.AEAD
 	agents            *agentlink.Hub
-	onReady           func(context.Context, string, runtime.Engine)
+	onReady           func(context.Context, string, runtime.Engine) error
 
 	mu    sync.Mutex
 	hosts map[string]*worker
@@ -56,7 +56,7 @@ func (s *session) close() {
 	s.docker.Close()
 }
 
-func New(ctx context.Context, db *store.Store, instance, network string, key cipher.AEAD, agents *agentlink.Hub, onReady func(context.Context, string, runtime.Engine)) (*Manager, error) {
+func New(ctx context.Context, db *store.Store, instance, network string, key cipher.AEAD, agents *agentlink.Hub, onReady func(context.Context, string, runtime.Engine) error) (*Manager, error) {
 	hosts, err := db.Hosts(ctx)
 	if err != nil {
 		return nil, err
@@ -267,14 +267,14 @@ func (m *Manager) connected(ctx context.Context, h store.Host, w *worker) error 
 
 func (m *Manager) monitor(ctx context.Context, h store.Host, w *worker, s *session, polls <-chan time.Time) error {
 	ctx, cancel := context.WithCancel(ctx)
-	var ready sync.WaitGroup
+	var readySync agentlink.ReadySync
 	defer func() {
 		cancel()
 		m.mu.Lock()
 		w.session = nil
 		m.mu.Unlock()
 		s.close()
-		ready.Wait()
+		readySync.Wait()
 	}()
 	closed := make(chan struct{})
 	go func() { s.client.Wait(); close(closed) }()
@@ -306,10 +306,10 @@ func (m *Manager) monitor(ctx context.Context, h store.Host, w *worker, s *sessi
 			if err := m.db.SSHHeartbeat(ctx, h.ID, h.SSHRevision, report); err != nil {
 				return errStorage
 			}
-			if !healthy && m.onReady != nil {
-				ready.Go(func() { m.onReady(ctx, h.ID, s.docker) })
-			}
 			healthy = true
+		}
+		if m.onReady != nil {
+			readySync.Observe(ctx, healthy, func() error { return m.onReady(ctx, h.ID, s.docker) })
 		}
 		select {
 		case <-closed:

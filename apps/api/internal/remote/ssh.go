@@ -106,7 +106,8 @@ func HostAlias(id, name string) string {
 	if workspaceHostName.MatchString(name) && !strings.HasSuffix(alias, GatewayHostSuffix) {
 		return workspacePrefix + alias
 	}
-	return workspacePrefix + id[:8]
+	// The extra hyphen separates this from aliases based on a workspace name.
+	return workspacePrefix + "-" + id
 }
 
 func WorkspaceID(identity string) (string, bool) {
