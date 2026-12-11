@@ -13,15 +13,23 @@ async page => {
   const missingImage = 'workspace image "workspace:saved" not found on Host "Fixture Host"; build or load it there first';
   const rejected = "Fixture Rebuild submission was rejected.";
   const oldError = "An unrelated lifecycle operation failed.";
+  const startError = "Docker could not read the stopped container.";
+  const stopError = "Docker did not confirm the stop.";
+  const unverifiedStart = "verify started container: SSH was not ready";
+  const stoppedOutsideControl = "Container stopped outside the control plane.";
+  const sshFailure = "The workspace SSH daemon is not responding.";
   const operation = (id, type, status, error = "") => ({
     id, workspace_id: workspace.id, type, status, error, target_generation: 2,
     attempts: status === "queued" ? 0 : 1, created_at: timestamp, finished_at: status === "queued" ? null : timestamp,
   });
   let history = [operation("earlier", "reset", "failed", oldError)];
   let next;
+  let accessState;
+  let accessError;
   const accept = (id, type) => { next = operation(id, type, "queued"); };
   const finish = (status, error) => { history[0] = operation(history[0].id, history[0].type, status, error); };
 
+  await page.clock.install();
   await page.setExtraHTTPHeaders({ "accept-language": "en-US,en;q=0.9" });
   await page.route(pattern, route => {
     const request = route.request();
@@ -34,14 +42,17 @@ async page => {
     if (endpoint === "/grants") return data({ grants: [] });
     if (endpoint === path + "/grant-binding") return data({ workspace_id: workspace.id, grant_id: "", binding_revision: 0, readiness: "unbound" });
     if (endpoint === path + "/repository-credential") return data({ configured: false, username: "" });
-    if (endpoint === path + "/access") return data({ has_public_keys: false, status: "ready", host: "127.0.0.1", bind: "127.0.0.1",
-      alias: "fixture", user: "coder", project_path: "/workspace/project" });
+    if (endpoint === path + "/access") {
+      if (accessError) return route.fulfill({ status: 409, json: { error: { code: "FIXTURE_ACCESS_ERROR", message: accessError } } });
+      return data({ has_public_keys: false, host: "127.0.0.1", bind: "127.0.0.1", alias: "fixture", user: "coder",
+        project_path: "/workspace/project", ...(accessState ?? { status: workspace.observed_state === "running" ? "ready" : "stopped" }) });
+    }
     if (endpoint === path + "/operations") return data(history);
     if (endpoint.startsWith("/operations/") && request.method() === "GET") {
       const current = history.find(entry => endpoint === "/operations/" + entry.id);
       if (current) return data(current);
     }
-    if (request.method() === "POST" && (endpoint === path + "/reset" || endpoint === path + "/rebuild")) {
+    if (request.method() === "POST" && ["start", "stop", "rebuild", "reset"].some(kind => endpoint === path + "/" + kind)) {
       if (!next) return route.fulfill({ status: 409, json: { error: { code: "FIXTURE_REJECTED", message: rejected } } });
       if (endpoint !== path + "/" + next.type) throw new Error(`Unexpected operation endpoint: ${endpoint}`);
       history = [next, ...history];
@@ -56,14 +67,15 @@ async page => {
   const trigger = action => page.getByRole("button", { name: action, exact: true });
   const submit = async action => {
     await trigger(action).click();
-    await dialog.getByRole("button", { name: action, exact: true }).click();
+    if (action !== "Start") await dialog.getByRole("button", { name: action, exact: true }).click();
   };
   const queued = page.getByText(/Lifecycle operation:.*Queued/);
-  const waitForFailure = async (label, route) => {
-    const failure = alert(missingImage);
+  const workspaceState = state => page.getByRole("heading", { level: 1 }).getByText(state, { exact: true });
+  const waitForFailure = async (label, route, detail, state) => {
+    const failure = alert(detail);
     await failure.waitFor({ timeout: 5000 });
     await failure.getByText(`${label} failed.`, { exact: true }).waitFor();
-    await page.getByText("Running", { exact: true }).waitFor();
+    await workspaceState(state).waitFor();
     if (new URL(page.url()).pathname !== route) throw new Error(`${label} failure moved away from its originating page`);
     if (await alert(oldError).count()) throw new Error("An unrelated failure was announced");
   };
@@ -77,7 +89,7 @@ async page => {
     if (await alert(oldError).count()) throw new Error("A historical failure was announced while Reset was queued");
     finish("failed", missingImage);
     history.unshift(operation("later-unrelated", "stop", "failed", oldError));
-    await waitForFailure("Reset project", settings);
+    await waitForFailure("Reset project", settings, missingImage, "Running");
 
     accept("successful-rebuild", "rebuild");
     await submit("Rebuild");
@@ -96,7 +108,148 @@ async page => {
     await queued.waitFor();
     await alert(rejected).waitFor({ state: "hidden" });
     finish("failed", missingImage);
-    await waitForFailure("Rebuild", access);
+    await waitForFailure("Rebuild", access, missingImage, "Running");
+
+    workspace.observed_state = workspace.desired_state = "stopped";
+    await workspaceState("Stopped").waitFor();
+    accept("failed-start", "start");
+    await submit("Start");
+    await queued.waitFor();
+    await alert(missingImage).waitFor({ state: "hidden" });
+    finish("failed", startError);
+    history.unshift(operation("unrelated-start", "start", "failed", oldError));
+    await waitForFailure("Start", access, startError, "Stopped");
+
+    accept("retried-start", "start");
+    await submit("Start");
+    await queued.waitFor();
+    await alert(startError).waitFor({ state: "hidden" });
+    workspace.observed_state = workspace.desired_state = "running";
+    finish("succeeded");
+    await queued.waitFor({ state: "hidden" });
+    await workspaceState("Running").waitFor();
+    if (await alert(startError).count()) throw new Error("Successful Start announced the earlier Start failure");
+
+    accept("failed-stop", "stop");
+    await submit("Stop");
+    await queued.waitFor();
+    workspace.desired_state = "stopped";
+    finish("failed", stopError);
+    history.unshift(operation("unrelated-stop", "stop", "failed", oldError));
+    await waitForFailure("Stop", access, stopError, "Running");
+
+    accept("retried-stop", "stop");
+    await submit("Stop");
+    await queued.waitFor();
+    await alert(stopError).waitFor({ state: "hidden" });
+    workspace.observed_state = "stopped";
+    finish("succeeded");
+    await queued.waitFor({ state: "hidden" });
+    await workspaceState("Stopped").waitFor();
+    if (await alert(stopError).count()) throw new Error("Successful Stop announced the earlier Stop failure");
+
+    const terminal = path + "/terminal";
+    await page.goto(origin + terminal);
+    accept("unverified-start", "start");
+    await submit("Start");
+    await queued.waitFor();
+    workspace.observed_state = "error";
+    workspace.desired_state = "running";
+    workspace.error = unverifiedStart;
+    finish("failed", unverifiedStart);
+    await queued.waitFor({ state: "hidden" });
+    await page.getByRole("status").filter({ hasText: unverifiedStart }).waitFor();
+    if (await page.getByText(unverifiedStart).count() !== 1) throw new Error("Unverified Start duplicated the Workspace error");
+
+    workspace.observed_state = "stopped";
+    workspace.error = stoppedOutsideControl;
+    await page.getByRole("status").filter({ hasText: stoppedOutsideControl }).waitFor();
+    await waitForFailure("Start", terminal, unverifiedStart, "Stopped");
+
+    workspace.error = "";
+    await page.goto(origin + access);
+    const ssh = page.getByRole("region", { name: "Connect Codex Desktop" });
+    const sshRetry = ssh.getByRole("button", { name: "Retry", exact: true });
+    const startFailure = page.getByText("Start failed.", { exact: true });
+    const retrySSH = async (beforeRetry = () => {}) => {
+      // Stop the normal polling timer so only the retry control can cause this read.
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+      try {
+        beforeRetry();
+        const [request] = await Promise.all([
+          page.waitForRequest(request => request.url() === api + path + "/access" && request.method() === "GET", { timeout: 5000 }),
+          sshRetry.press("Enter", { timeout: 5000 }),
+        ]);
+        if (!(await request.response())?.ok()) throw new Error("Retry did not receive a successful SSH access response");
+      } finally {
+        await page.clock.resume();
+      }
+    };
+    const expectOneStartReason = async stage => {
+      const count = await page.getByText(unverifiedStart).count();
+      if (count !== 1) throw new Error(`Expected one Start reason on Access (${stage}), found ${count}`);
+    };
+    accept("access-unverified-start", "start");
+    await submit("Start");
+    await queued.waitFor();
+    finish("failed", unverifiedStart);
+    await waitForFailure("Start", access, unverifiedStart, "Stopped");
+
+    accessState = { status: "unavailable", message: unverifiedStart };
+    await ssh.getByText("Unavailable", { exact: true }).waitFor();
+    await expectOneStartReason("Access refreshed before Workspace");
+    await sshRetry.waitFor();
+
+    workspace.observed_state = "error";
+    workspace.error = unverifiedStart;
+    await page.getByRole("status").filter({ hasText: unverifiedStart }).waitFor();
+    await expectOneStartReason("both sources agree");
+    await retrySSH();
+
+    workspace.observed_state = "stopped";
+    workspace.error = stoppedOutsideControl;
+    await page.getByRole("status").filter({ hasText: stoppedOutsideControl }).waitFor();
+    await startFailure.waitFor();
+    await expectOneStartReason("Access still holds the old Workspace reason");
+
+    accessState = { status: "unavailable", message: sshFailure };
+    await ssh.getByRole("alert").filter({ hasText: sshFailure }).waitFor();
+    await page.getByRole("status").filter({ hasText: stoppedOutsideControl }).waitFor();
+    await expectOneStartReason("SSH reports a different reason");
+
+    accessError = unverifiedStart;
+    const httpFailure = ssh.getByRole("alert").filter({ hasText: unverifiedStart });
+    await httpFailure.waitFor();
+    await startFailure.waitFor();
+    await retrySSH(() => {
+      accessError = undefined;
+      accessState = { status: "stopped" };
+    });
+    await httpFailure.waitFor({ state: "hidden" });
+    await expectOneStartReason("Retry recovered the independent SSH error");
+
+    accessState = { status: "unavailable", message: unverifiedStart };
+    await page.reload();
+    await httpFailure.waitFor();
+    if (await startFailure.count()) throw new Error("An old Start was reported after reloading Access");
+
+    await retrySSH(() => { accessState = { status: "stopped" }; });
+    await ssh.getByText("Workspace stopped", { exact: true }).waitFor();
+    accept("access-unverified-start-reversed", "start");
+    await submit("Start");
+    await queued.waitFor();
+    workspace.observed_state = "error";
+    workspace.error = unverifiedStart;
+    accessState = { status: "unavailable", message: unverifiedStart };
+    await page.getByRole("status").filter({ hasText: unverifiedStart }).waitFor();
+    await ssh.getByText("Unavailable", { exact: true }).waitFor();
+    await queued.waitFor();
+    await expectOneStartReason("Workspace and Access refreshed before the operation list");
+    if (await startFailure.count()) throw new Error("Start was reported failed before the operation result arrived");
+    await sshRetry.waitFor();
+    finish("failed", unverifiedStart);
+    await queued.waitFor({ state: "hidden" });
+    await expectOneStartReason("after the delayed operation result arrived");
   } finally {
     await page.unroute(pattern);
   }

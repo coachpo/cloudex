@@ -8,7 +8,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Notice } from "./shared";
 import { change, idempotencyKey, mutationOutcomeUnknown, repositoryCredentialKey, workspaceState, wsPath,
-  type Accepted, type Operation, type Workspace } from "@/lib/api";
+  type Accepted, type Workspace } from "@/lib/api";
 import { grantBindingQuery, grantsQuery } from "@/lib/grants";
 
 type Kind = "start" | "stop" | "rebuild" | "reset" | "delete";
@@ -17,11 +17,11 @@ type LifecycleRequest = Readonly<{
   key: string;
   body: Readonly<{confirm: string; purge: boolean}>;
 }>;
+export type LifecycleReceipt = { key: string; kind: Kind; result: Accepted };
 export type LifecycleFeedback = {
-  operations?: readonly Operation[];
-  latestRequestKey?: string;
+  failure?: { kind: Exclude<Kind, "delete">; reason: string };
   onSubmit: (key: string) => void;
-  onQueued: (result: Accepted, kind: Kind) => void;
+  onQueued: (receipt: LifecycleReceipt) => void;
 };
 const labels = { start: "start", stop: "stop", rebuild: "rebuild", reset: "resetProject", delete: "deleteWorkspace" } as const;
 const effects = {
@@ -31,7 +31,7 @@ const effects = {
   delete: "deleteEffects",
 } as const;
 
-export function Lifecycle({workspace, busy, operations, latestRequestKey, onSubmit, onQueued, destructive = false, startBlocked = false}:
+export function Lifecycle({workspace, busy, failure: latestFailure, onSubmit, onQueued, destructive = false, startBlocked = false}:
   LifecycleFeedback & {workspace: Workspace; busy: boolean; destructive?: boolean; startBlocked?: boolean}) {
   const { t } = useT();
   const client = useQueryClient();
@@ -42,24 +42,21 @@ export function Lifecycle({workspace, busy, operations, latestRequestKey, onSubm
   const mutation = useMutation({
     mutationFn: ({kind, body, key}: LifecycleRequest) =>
       change<Accepted>(wsPath(body.confirm) + (kind === "delete" ? "" : "/" + kind), kind === "delete" ? "DELETE" : "POST", body, key),
-    onSuccess: (response, {kind}) => {
+    onSuccess: (result, {kind, key}) => {
       client.invalidateQueries({queryKey:["workspaces"]});
       client.invalidateQueries({queryKey:["operations"]});
       client.invalidateQueries({queryKey:["workspace",workspace.id]});
       client.invalidateQueries({queryKey:["access",workspace.id]});
       client.invalidateQueries({queryKey: bindingKey});
       if (kind === "delete") client.invalidateQueries({queryKey: grantsQuery.queryKey});
-      onQueued(response,kind);
+      onQueued({ key, kind, result });
     },
   });
   const state = workspaceState(workspace);
   const request = mutation.variables;
-  const receipt = mutation.data;
-  const failure = request && request.key === latestRequestKey && (request.kind === "rebuild" || request.kind === "reset") &&
-    receipt?.workspace_id === workspace.id
-    ? operations?.find(op => op.id === receipt.operation_id && op.workspace_id === workspace.id &&
-      op.type === request.kind && op.status === "failed")
-    : undefined;
+  const failure = latestFailure && destructive === (latestFailure.kind === "reset") ? latestFailure : undefined;
+  // An unverified Start can also report the same error in the Workspace status.
+  const startErrorAlreadyShown = failure?.kind === "start" && failure.reason === workspace.error;
   const uncertainRequest = mutationOutcomeUnknown(mutation.error) ? request : undefined;
   const disabled = busy || mutation.isPending || !!uncertainRequest;
   const awaitingCredential = (kind: Kind) => (savingGrant || savingCredential) && (kind === "rebuild" || kind === "reset");
@@ -98,6 +95,6 @@ export function Lifecycle({workspace, busy, operations, latestRequestKey, onSubm
     </div>
     {mutation.error && <Notice error={mutation.error}
       retry={uncertainRequest && !awaitingCredential(uncertainRequest.kind) ? ()=>submit(uncertainRequest) : undefined}/>}
-    {failure && request && <Notice heading={t("lifecycleFailed", { action: t(labels[request.kind]) })} error={new Error(failure.error)}/>}
+    {failure && !startErrorAlreadyShown && <Notice heading={t("lifecycleFailed", { action: t(labels[failure.kind]) })} error={new Error(failure.reason)}/>}
   </div>;
 }

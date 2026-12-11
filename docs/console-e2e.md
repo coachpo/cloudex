@@ -32,6 +32,8 @@
 | 场景 | 操作 | 预期结果 |
 |---|---|---|
 | [Rebuild / Reset 失败反馈](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Workspace Settings 确认 Reset，模拟 `202` 后同一操作因缺镜像失败，并保持 Workspace 为 `running`。夹具同时返回无关失败记录。在同页页首提交 Rebuild 并模拟成功，再从 Access 页页首分别模拟 Rebuild 提交时拒绝和接受后失败。 | 发起页显示本次操作的失败及缺镜像原因，Workspace 继续显示 `Running`。其他和更早的失败不出现。发起新操作后撤下旧提示，成功不产生错误提示，提交时的拒绝仍显示。 |
+| [Start / Stop 失败反馈](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Workspace Access 页分别发起 Start 和 Stop，模拟返回 `202` 后操作失败，Workspace 保持原状态，同时返回无关的同类失败。分别重试并模拟成功。在 Terminal 页另模拟无法确认 Start 结果，先让操作和 Workspace 报告相同原因，再让 Workspace 报告不同的观测结果。 | Access 页显示本次失败的原因，Start 失败仍为 `Stopped`，Stop 失败仍为 `Running`。无关错误不出现，重试清除旧提示。Terminal 页不重复显示同一原因，操作失败与之后不同的观测原因分别可见。 |
+| [Access 的 Start 同因去重](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Access 发起 Start。收到回执后，分别让操作失败和 Workspace/SSH 同因错误先到。保持旧接入响应时改变 Workspace 原因，再让接入报告另一个原因。另让接入请求本身返回带原 Start 文案的 `409`，使用 Retry 后恢复，并保留旧操作记录重载页面。 | 相同原因只显示一次；若操作列表仍显示排队，则不提前提示 Start 失败。接入状态和 Retry 保留，不同的 Workspace 和 SSH 原因分别可见。独立的 `409` 即使同文案仍在 SSH 区域显示。暂停正常轮询后，去重状态与 `409` 状态下的 Retry 均触发接入查询；成功响应清除 `409`。历史 Start 不影响重载后的 SSH 提示。 |
 | [排队和 SSH 直连 Host 降级时保留终端](../apps/web/tests/console.browser.js) | 向已连接的模拟 Shell 写入变量，排队 Rebuild，然后将 Host 盘点状态改为 `degraded`。从终端按 Shift+Tab、Enter，再输入字符。取消排队后读回变量。另验证实际断开、容器换代、派发后重新排队及 Host 禁用。 | 原 WebSocket 在排队和降级时均可收发，取消后返回同一 Shell 中的变量。Shift+Tab 仍到达 Reconnect，Enter 不发新请求。实际断开显示 Disconnected，容器换代建立新连接，已派发的操作或 Host 禁用会关闭终端。 |
 | [加载终端时重新核对 Host 状态](../apps/web/tests/console.browser.js) | 暂挂首次连接的 xterm 脚本。将 Host 盘点状态改为 `degraded`，随后放行脚本，再恢复 Host 就绪。 | 脚本加载后仍没有创建 WebSocket。Host 恢复就绪时只建立一次连接。 |
 | [Host 删除回执丢失](../apps/web/tests/host-removal.browser.js) | 在 Host 详情确认删除，丢弃 DELETE 回执。分别让后续详情读取返回 `404`、返回原登记，或持续失败。 | `404` 时显示已移除，Hosts 列表和 Workspace 放置选项均移除该 Host。查到原登记时允许重试。读取失败时显示结果待确认，重新检查仅发读取请求。 |
@@ -42,6 +44,8 @@
 | [Codex 网关接入检查](../apps/web/tests/grants.browser.js) | 在 Access 页查看已安装的凭据，执行检查，先返回 `tls_failed`，再重试并返回 `reachable`。从本区打开授权设置。 | 打开页面不触发网关检查。每次手动检查只发出一个请求，依次显示 TLS 排查提示与鉴权成功。授权链接打开同一 Workspace 的绑定设置。 |
 
 ## 当前验收记录
+
+2026-12-11，基于 `cb632de045ee21d4d0b45b78f25f8cea99d32f69` 的未提交工作区，在本地 Next.js 和 Chromium 153.0.8010.12 的 320px、1100px 视口通过 Start / Stop、Rebuild / Reset 的生命周期反馈用例及 Access 的 Start 同因去重用例。两种轮询顺序均只显示一份相同原因；两处 Retry 在暂停轮询时均发出接入 GET。浏览器使用模拟 API；控制面的 Start / Stop 失败与重新核验另由 `internal/control` 的针对性 Go 测试验证，未运行真实 Docker 故障拓扑。
 
 2026-12-10，基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的未提交工作区，在 Chromium 158.0.8127.108 和本地 Next.js 通过生命周期反馈夹具。修复前，Settings 收到 `202` 且轮询读到同一 Reset 失败后，缺镜像提示未出现。修复后，原页报告缺镜像原因，Workspace 仍显示 `Running`。同页页首发起成功的 Rebuild 后清除旧提示，Access 页页首仍分别展示 Rebuild 的立即拒绝和异步失败。
 

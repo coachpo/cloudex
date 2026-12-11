@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { CircleAlert, GitBranch, GitCompare, Info, KeyRound, Layers, LayoutDashboard, Pause, RefreshCw, ScrollText, Server, Settings2, SquareTerminal, Trash2, TriangleAlert } from "lucide-react";
-import { Lifecycle, type LifecycleFeedback } from "./lifecycle";
+import { Lifecycle, type LifecycleFeedback, type LifecycleReceipt } from "./lifecycle";
 import { Operations, operationName } from "./operations";
 import { TerminalUnavailable, WorkspaceTerminal } from "./terminal";
 import { RemoteAccess } from "./remote-access";
@@ -28,7 +28,7 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
   const router = useRouter();
   const client=useQueryClient();
   const [deleting,setDeleting]=useState<string>();
-  const [latestRequest, setLatestRequest] = useState<{ key: string; view: string }>();
+  const [latestRequest, setLatestRequest] = useState<{ key: string; view: string; receipt?: LifecycleReceipt }>();
   const q=useQuery({queryKey:["workspace",id],queryFn:()=>api<Workspace>(wsPath(id)),refetchInterval:2000});
   const hostID=q.data?.assigned_host_id??"";
   const host=useQuery({...hostQuery(hostID),enabled:!!hostID});
@@ -60,11 +60,26 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
     (reachable||(host.data?.connection_type==="ssh"&&host.data.status==="degraded"));
   const terminalUnavailable=t(!reachable||hostDisabled?"terminalHostUnavailable":state==="paused"?"terminalContainerPaused":
     busy?"terminalOperationPending":containerRunning?"loadingActivity":"waitForWorkspaceStart");
+  const receipt = latestRequest?.view === view && latestRequest.receipt?.result.workspace_id === id
+    ? latestRequest.receipt : undefined;
+  const receivedOperation = receipt && receipt.kind !== "delete"
+    ? o.data?.find(op => op.id === receipt.result.operation_id && op.workspace_id === id && op.type === receipt.kind)
+    : undefined;
+  const failure = receivedOperation?.status === "failed" && receipt && receipt.kind !== "delete"
+    ? { kind: receipt.kind, reason: receivedOperation.error } : undefined;
+  const awaitingStartDetail = receipt?.kind === "start" &&
+    (active(receipt.result.status) || receipt.result.status === "failed") &&
+    (!receivedOperation || active(receivedOperation.status));
+  // Access can echo a Workspace error before the operation list observes the Start outcome.
+  const reportedStartReason = failure?.kind === "start" ? failure.reason
+    : awaitingStartDetail && state === "error" && access.data?.status === "unavailable" ? w.error : undefined;
   const lifecycle: LifecycleFeedback = {
-    operations: o.data,
-    latestRequestKey: latestRequest?.view === view ? latestRequest.key : undefined,
+    failure,
     onSubmit: key => setLatestRequest({ key, view }),
-    onQueued: (o, kind) => { if (kind === "delete") setDeleting(o.operation_id); },
+    onQueued: receipt => {
+      if (receipt.kind === "delete") setDeleting(receipt.result.operation_id);
+      setLatestRequest(current => current?.key === receipt.key ? { ...current, receipt } : current);
+    },
   };
   return <>
     <PageHeader crumbs={crumbs} current={w.name} title={w.name} status={<Status state={state}/>}
@@ -95,7 +110,8 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
         {o.error ? <Notice error={o.error} retry={()=>o.refetch()}/> : o.data ? <Operations rows={o.data} canCancel/> : <Loading label={t("loadingActivity")}/>}
       </section>
     </Inspector>}
-    {view==="access" && <RemoteAccess query={access} id={id} generation={w.generation} running={running}/>}
+    {view==="access" && <RemoteAccess query={access} id={id} generation={w.generation} running={running}
+      reportedStartReason={reportedStartReason}/>}
     {view==="terminal" && (terminalMayRemain
       ? <WorkspaceTerminal key={id+":"+w.generation} id={id} canConnect={terminalCanConnect} unavailableMessage={terminalUnavailable}/>
       : <TerminalUnavailable message={terminalUnavailable}/>)}
