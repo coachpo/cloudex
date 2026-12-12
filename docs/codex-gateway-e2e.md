@@ -2,15 +2,17 @@
 
 默认验收的客户端是 [`CodexClientVersion`](../apps/api/internal/codexupstream/client.go) 固定的 Codex 版本。先在被测入口运行 `codex --version`。本机执行的固定二进制、隔离 Docker 镜像内的客户端、真实部署中的远程 Host 是三种验证环境，分别记录。
 
+按[验证改动](../CONTRIBUTING.md#验证改动)选择场景：协议或授权变更先用受控上游；工作镜像变更还要验候选镜像，不能用协议矩阵替代[默认沙箱](#默认-codex-沙箱)。真实账号验收须另行授权。
+
 ## 固定客户端与受控上游
 
-从 `apps/api` 运行下列测试。使用固定版 Codex 源码构建的[补丁版](../docker/codex-startup-snapshot.patch)，尤其是启动配置场景。测试使用隔离的临时 home、合成授权和本地假上游。[固定客户端验收源码](../apps/api/cmd/server/gateway_acceptance_test.go) · [Codex 发行](https://github.com/openai/codex/releases)
+从 `apps/api` 运行下列测试。使用固定版 Codex 源码构建的[补丁版](../docker/codex-startup-snapshot.patch)，尤其是启动配置场景。测试使用隔离的临时 home、合成授权和本地假上游。[固定客户端验收源码](../apps/api/cmd/server/gateway_acceptance_test.go)
 
 ```sh
 CLOUDEX_TEST_CODEX_BIN=/absolute/path/to/codex go test -count=1 -v ./cmd/server -run '^TestPinnedCodexGatewayMatrix$/native'
 ```
 
-每格均执行两个有依赖的工具步骤。假上游发工具调用 1，收到结果后结合该结果发工具调用 2，再收到工具 2 结果并交付终态。记录实际目标路径、合成身份、模型、每步 `call_id`、终态和实际 usage，省略凭据值。一次登录、目录非空、`101` 或 `200` 分别只证明对应阶段。
+每格均执行两个有依赖的工具步骤。记录实际目标路径、合成身份、模型、每步 `call_id`、终态和实际 usage，省略凭据值。一次登录、目录非空、`101` 或 `200` 分别只证明对应阶段。
 
 | 渠道与传输 | 检查请求 | 完成判据 |
 |---|---|---|
@@ -34,7 +36,7 @@ CLOUDEX_TEST_CODEX_BIN=/absolute/path/to/codex go test -count=1 -v ./cmd/server 
 
 ### Codex 启动配置
 
-`native/chatgpt-startup-settings` 和 `docker/chatgpt-startup-settings` 使用同一授权启动两个 App Server，在两次启动之间保存新版配置和指令。两个 App Server 返回各自的配置；旧进程在新进程启动后首次推理，假上游仍收到旧版全局指令以及编码为 `additional_tools` 的 MCP 工具。通过旧进程编辑配置时，新进程的配置不变，并能恢复同一个命名会话及已保存的轮次。另检查固定客户端组装的模型输入：保存新版后只加载新版指令，清空后不继承旧指令。本机夹具需要 PATH 上的 Python 3.11 或更新版本。
+`native/chatgpt-startup-settings` 和 `docker/chatgpt-startup-settings` 使用同一授权启动两个 App Server，在两次启动之间保存新版配置和指令。[启动配置场景](../apps/api/cmd/server/gateway_startup_acceptance_test.go)核对并发隔离、指令清除与同一命名会话恢复。本机夹具需要 PATH 上的 Python 3.11 或更新版本。
 
 启动器并发回归可单独运行，无需客户端二进制或 Docker：
 
@@ -44,7 +46,7 @@ python3 -B -m unittest discover -s docker -p 'test_workspace_codex.py' -v
 
 ### 换回原授权的受控回归
 
-从 `apps/api` 运行以下测试，分别验证 WebSocket 和 SSE。切到 B 时网关拒绝 A 的历史引用。切回 A 后，客户端用新凭据提交带原工具调用及结果的续聊请求。受控上游应恰好收到一次该请求，客户端应收到 `response.completed`。使用首次绑定 A 时的凭据应收到 `401`。[换绑回归源码](../apps/api/internal/codexgateway/transport_test.go)
+从 `apps/api` 运行以下测试，分别验证 WebSocket 和 SSE。换绑不转移旧授权的历史；切回后用新凭据恢复已完成的工具往返，旧凭据仍应失效。[换绑回归源码](../apps/api/internal/codexgateway/transport_test.go)
 
 ```sh
 go test -count=1 -v ./internal/codexgateway -run '^TestGatewayRebindRestoresCompletedToolHistory$'
@@ -61,11 +63,11 @@ CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_GATEWAY_DNS=host.docker.internal \
   go test -count=1 -v ./cmd/server -run '^TestPinnedCodexGatewayMatrix$/docker'
 ```
 
-验证待发布的镜像时，在同一 Docker daemon 加载候选镜像，并同时设置 `CLOUDEX_TEST_WORKSPACE_IMAGE` 和 `CLOUDEX_TEST_CODEX_VERSION`，分别指向候选镜像引用和预期版本。矩阵等容器写入网关启动标记后安装临时凭据，再通过镜像内的正式启动器校验版本和网关协议。受控验收使用合成授权和本地假上游。[镜像发布工作流](../.github/workflows/docker-images.yml)
+验证待发布的镜像时，在同一 Docker daemon 加载候选镜像，并同时设置 `CLOUDEX_TEST_WORKSPACE_IMAGE` 和 `CLOUDEX_TEST_CODEX_VERSION`，分别指向候选镜像引用和预期版本。[镜像发布工作流](../.github/workflows/docker-images.yml)
 
 ### 容器接入检查
 
-从仓库根目录运行地址回归，不需 Docker 或真实网关。IPv6 字面量的 HTTPS 默认端口须为 `443`，显式端口按配置保留。
+从仓库根目录运行地址回归，不需 Docker 或真实网关。
 
 ```sh
 python3 -B -m unittest discover -s apps/api/internal/runtime -p test_gateway_probe.py -v
@@ -86,7 +88,7 @@ CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_GATEWAY_DNS=host.docker.internal \
 
 ### 分机验证
 
-分机验收时保持浏览器、控制面和 Docker Host 的网络路径可区分。Agent mTLS 与 SSH 直连分别跑一次。在工作容器内验证 DNS、TLS、Upgrade、SSE flush、`codex --version`、`codex exec` 及 `codex app-server`。浏览器回环须到达控制面宿主。[Docker 验证入口](../CONTRIBUTING.md#docker-验收) · [网络配置](operations.md#配置两条网络路径)
+分机验收时保持浏览器、控制面和 Docker Host 的网络路径可区分。Agent mTLS 与 SSH 直连分别跑一次。在工作容器内验证 DNS、TLS、Upgrade、SSE flush、`codex --version`、`codex exec` 及 `codex app-server`。浏览器回环须到达控制面宿主。[Docker 验证入口](console-e2e.md#docker-验收) · [网络配置](operations.md#配置两条网络路径)
 
 浏览器回环直达和经 SSH 转发的回调从 `apps/api` 运行以下测试验证，需要本机回环上有空闲的已注册回调端口。
 
@@ -94,7 +96,7 @@ CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_GATEWAY_DNS=host.docker.internal \
 CLOUDEX_TEST_GATEWAY_LOOPBACK=1 go test -count=1 -v ./cmd/server -run '^TestGrantGatewayLoopbackCallback$'
 ```
 
-受控 Host 接入测试使用真实 mTLS、SSH 和 Docker，在同一个隔离 daemon 上建立两条独立的连接。它验证凭据安装、确认重试、轮换、旧安装拒绝及 Stop / Start 后的 tmpfs。已构建上述镜像时，将 `DOCKER_HOST` 指向该 daemon 的 Unix socket，从 `apps/api` 运行。[Host 接入测试](../apps/api/internal/agentlink/gateway_credential_test.go)
+受控 Host 接入测试使用真实 mTLS、SSH 和 Docker，在同一个隔离 daemon 上建立两条独立的连接。核对安装重试、轮换、拒绝旧安装及 Stop / Start 后临时凭据失效。已构建上述镜像时，将 `DOCKER_HOST` 指向该 daemon 的 Unix socket，从 `apps/api` 运行。[Host 接入测试](../apps/api/internal/agentlink/gateway_credential_test.go)
 
 ```sh
 DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
@@ -102,7 +104,7 @@ DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
   go test -count=1 -v ./internal/agentlink -run '^TestGatewayCredentialHostRoutes$'
 ```
 
-[控制面生命周期测试](../apps/api/cmd/server/gateway_lifecycle_test.go)覆盖 Create、Start、Stop、Rebuild、Reset、Delete、主动轮换、控制面重启、Host 离线和迟到安装确认，同样从 `apps/api` 运行：
+[控制面生命周期测试](../apps/api/cmd/server/gateway_lifecycle_test.go)覆盖容器换代、主动轮换、控制面重启、Host 离线和迟到安装确认，同样从 `apps/api` 运行：
 
 ```sh
 DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
@@ -130,7 +132,7 @@ DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
 
 ## 当前验收记录
 
-未列出的场景（如[换回原授权的受控回归](#换回原授权的受控回归)）尚无通过记录。
+未列出的场景尚无通过记录。
 
 换绑复验原记录的 `af4d97e` 在仓库历史重建后不可达。它与主线 `375a5720a57556ac3fb4401d19bf768ec8ce5277` 只差 `.md` 文件，因此改指该提交。真实账号验收原记录的合成版 `8427356` 同样不可达。主线上与它差异最小的 `7c2b288` 仍缺少 `apps/api/internal/codexgateway/stream_sse.go`、`stream_ws.go` 及相应测试中的传输改动，没有等价提交，按没有通过记录处理。
 

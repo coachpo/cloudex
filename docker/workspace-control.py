@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Internal workspace helper; invoked by Docker Exec as the workspace user."""
+"""Cloudex runs gateway commands as root; project and terminal commands run as coder."""
 
 import ctypes
 import fcntl

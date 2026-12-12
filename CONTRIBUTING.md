@@ -47,45 +47,12 @@
 
 工具链版本见 [Go 模块](apps/api/go.mod)和 [Web 构建镜像](docker/Dockerfile.web)，工作镜像脚本的单元测试需要 Python 3.11 或更新版本。在仓库根目录使用 [Makefile](Makefile) 的入口。
 
-| 命令 | 用途 |
-|---|---|
-| `make test` | 运行 Go 测试。Docker 生命周期和 SSH 验收另行显式启用。 |
-| `make build` | 安装 Web 依赖并构建前端。 |
-| `make check` | 运行 Go 测试和静态检查、前端类型检查、Node.js 单元测试及工作镜像脚本的 Python 单元测试。干净检出先运行 `make build`，准备依赖和生成类型。 |
+干净检出先运行 `make build` 准备前端依赖和生成类型，再运行 `make check`。局部验证见 [Web 控制台](apps/web/CONTRIBUTING.md)。
 
-局部检查在已准备依赖和生成类型的 `apps/web` 运行 `npm run typecheck`。
+Docker 与 SSH 验收通过环境变量单独启用；浏览器验收不随 Makefile 运行。按改动范围选择：
 
-### Docker 验收
-
-仅在独立、可丢弃的测试 Docker daemon 上执行。在同一 daemon 构建标准工作镜像，再从仓库根目录运行生命周期验收。
-
-```sh
-docker build -f docker/Dockerfile.workspace -t cloudex/workspace:local .
-(cd apps/api && CLOUDEX_TEST_DOCKER=1 go test -v ./internal/httpapi -run '^TestDocker(WorkspaceLifecycle|HostRemovalPreservesVolumes)$')
-```
-
-[生命周期验收](apps/api/internal/httpapi/integration_test.go)覆盖实际容器的操作、终端、Git、仓库凭据，以及删除 Host 时对 Workspace 已保留卷的处理。[SSH 验收](apps/api/internal/httpapi/ssh_integration_test.go)验证双跳登录、暂停时更新公钥并在同一容器解除暂停后登录、跨 Workspace 转发隔离、PTY、App Server、重建后身份和撤销。测试进程须能访问测试 bridge。Docker VM 无法直达 bridge 时，在 bridge 内执行：
-
-```sh
-docker network create cloudex-gateway-test
-docker build --target build -f docker/Dockerfile.api -t cloudex-gateway-test .
-docker run --rm --network cloudex-gateway-test -v /var/run/docker.sock:/var/run/docker.sock \
-  -e CLOUDEX_TEST_SSH=1 -e CLOUDEX_TEST_SSH_NETWORK=cloudex-gateway-test -e CLOUDEX_TEST_DOCKER=1 \
-  cloudex-gateway-test go test -race -v ./...
-docker network rm cloudex-gateway-test
-```
-
-仅移除本次验收新建的测试网络；若同名已存在，不复用或删除未知网络。SSH 验收只初始化协议，不使用真实 OpenAI 登录或模型调用。
-
-[Codex 网关验收](docs/codex-gateway-e2e.md)给出固定版二进制、可控上游和分机拓扑的验证入口。
-
-[控制台验收](docs/console-e2e.md)给出浏览器端到端场景、判定证据和当前验收记录。
-
-[SSH 直连 Host 验收](apps/api/internal/httpapi/ssh_host_integration_test.go)需要一个通过 SSH 可达且使用独立测试 daemon 的 Host。先在该 daemon 准备标准工作镜像，设置专用的 `CLOUDEX_TEST_SSH_NETWORK`、`CLOUDEX_TEST_HOST_ADDRESS`（含端口）、`CLOUDEX_TEST_HOST_USERNAME` 和独立核对的 `CLOUDEX_TEST_HOST_PUBLIC_KEY`。认证使用 `CLOUDEX_TEST_HOST_PASSWORD` 或 `CLOUDEX_TEST_HOST_PRIVATE_KEY`，加密私钥可附 `CLOUDEX_TEST_HOST_PASSPHRASE`。进入 `apps/api` 执行：
-
-```sh
-CLOUDEX_TEST_SSH_HOST=1 go test -count=1 -v ./internal/httpapi -run '^TestSSHHostWorkspaceAccess$'
-```
+- [Codex 网关验收](docs/codex-gateway-e2e.md)：固定客户端、受控上游与分机拓扑。
+- [控制台与 Workspace 验收](docs/console-e2e.md)：浏览器交互、故障注入和[隔离的 Docker、SSH 链路](docs/console-e2e.md#docker-验收)。
 
 ## 文档
 

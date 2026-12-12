@@ -7,7 +7,7 @@
   }
 }
 
-/* Design tokens. Every colour, size and radius in the console comes from here. */
+/* Design tokens. */
 :root {
   color-scheme: light dark;
   --font-sans: "IBM Plex Sans Variable", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;

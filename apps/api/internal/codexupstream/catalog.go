@@ -115,9 +115,9 @@ func nativeCodexModel(entry json.RawMessage, f modelFields) json.RawMessage {
 }
 
 func chatGPTModel(f modelFields, priority int) json.RawMessage {
-	// Model capabilities come from the pinned Codex catalog. These two
-	// slugs also have direct-plan Responses examples in the SIWC documentation.
-	// Use local direct tools encoded as additional_tools, without tool_search.
+	// Keep the pinned Codex context limits for the models in the SIWC examples.
+	// Do not copy their native tool modes: direct-plan requests use local tools
+	// in additional_tools without tool_search.
 	switch f.Slug {
 	case "gpt-6.1-sol", "gpt-6.2-sol":
 	default:

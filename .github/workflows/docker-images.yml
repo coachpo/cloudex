@@ -46,9 +46,8 @@ jobs:
       - name: Check Workspace Codex launcher
         run: python3 -B -m unittest discover -s docker -p 'test_workspace_codex.py' -v
 
-  # Each platform builds on a native runner and pushes by digest. The Next.js
-  # build crashes under QEMU, and its standalone output bundles
-  # platform-specific sharp binaries, so the web image cannot be cross-built.
+  # Build Web natively: the standalone output includes platform-specific sharp
+  # binaries, and the Next.js build has failed under QEMU.
   build:
     needs: verify
     runs-on: ${{ matrix.runner }}
@@ -203,7 +202,6 @@ jobs:
           CLOUDEX_TEST_WORKSPACE_IMAGE: ${{ env.CANDIDATE_IMAGE }}
         shell: bash
         run: |
-          # The image must ship the Codex version the control plane pins.
           CLOUDEX_TEST_CODEX_VERSION=$(sed -nE 's/^[[:space:]]*CodexClientVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' internal/codexupstream/client.go)
           if [[ -z "$CLOUDEX_TEST_CODEX_VERSION" ]]; then
             echo "CodexClientVersion was not found in internal/codexupstream/client.go" >&2
@@ -230,7 +228,6 @@ jobs:
         env:
           REPOSITORY: ${{ env.REGISTRY }}/${{ github.repository_owner }}/cloudex-workspace
         run: |
-          # The arm64 runner image does not list skopeo.
           if ! command -v skopeo >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends skopeo
