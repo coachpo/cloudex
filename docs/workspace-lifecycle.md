@@ -19,7 +19,7 @@
 
 私有仓库可在创建时单独提交用户名和令牌。用相同幂等键重试，若仅令牌发生变化，则返回原操作并保留原令牌。首次 clone 和之后的 fetch、push 都可使用与 HTTPS 主机及端口匹配的凭据，匹配范围包括该主机上的其他仓库。[凭据范围与理由](adr/0002-workspace-repository-credential.md)
 
-保存或清除凭据适用于此后 Create、Rebuild 或 Reset 生成的新容器。同一容器 Stop / Start 继续使用原凭据。需要立即失效时，到代码托管平台吊销令牌。删除 Workspace 或取消未派发的 Create 会清除控制面中的凭据。[凭据接口](api.md#workspace-仓库凭据)
+保存或清除凭据适用于此后 Create、Rebuild 或 Reset 生成的新容器。同一容器 Stop / Start 继续使用原凭据。需要立即失效时，到代码托管平台吊销令牌。删除 Workspace 或取消未派发的 Create 会清除控制面中的凭据。[凭据接口](api/repository-credentials.md)
 
 ## Codex 授权和运行实例
 
@@ -29,7 +29,7 @@
 
 ## Git 快照
 
-运行中 Workspace 的快照显示当前提交、工作树状态和已跟踪文件相对 `HEAD` 的补丁。快照不写入 Git 索引，不会让同时运行的 Git 命令因 `index.lock` 失败。未跟踪文件仅列出路径。快照会标记输出截断，完整内容可在终端用 Git 查看。快照读取失败时可在终端检查仓库。[快照格式与上限](../docker/workspace-control.py) · [接口与错误](api.md#workspace-git-快照)
+运行中 Workspace 的快照显示当前提交、工作树状态和已跟踪文件相对 `HEAD` 的补丁。快照不写入 Git 索引，不会让同时运行的 Git 命令因 `index.lock` 失败。未跟踪文件仅列出路径。快照会标记输出截断，完整内容可在终端用 Git 查看。快照读取失败时可在终端检查仓库。[快照格式与上限](../docker/workspace-control.py) · [接口与错误](api/git-snapshot.md)
 
 ## 实时指标
 
@@ -37,4 +37,4 @@
 
 ## 删除与历史
 
-删除 Workspace 后，操作历史仍可按 Workspace ID 或操作 ID 查询，直到其归属 Host 被删除。Workspace 详情和容器历史随 Workspace 删除关闭。可以随删除操作一并清除卷，也可以之后在归属 Host [确认清理](api.md#保留卷)。归属 Host 核验卷标签，两个卷均已清除或不存在后才释放磁盘预留。清理失败保留记录和预留，重试时跳过已不存在的卷。
+删除 Workspace 后，操作历史仍可按 Workspace ID 或操作 ID 查询，直到其归属 Host 被删除。Workspace 详情和容器历史随 Workspace 删除关闭。可以随删除操作一并清除卷，也可以之后在归属 Host [确认清理](api/retained-volumes.md)。归属 Host 核验卷标签，两个卷均已清除或不存在后才释放磁盘预留。清理失败保留记录和预留，重试时跳过已不存在的卷。

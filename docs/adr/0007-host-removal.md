@@ -11,7 +11,7 @@
 
 硬删除远程 Agent 或 SSH 直连 Host 的登记，并沿 Workspace 的实际归属级联清理控制面记录。内置 `local`、仍有未删除 Workspace 或未完成操作的 Host 受保护。依赖检查和清理原子生效，管理连接在删除提交成功后关闭。
 
-其他 Host、全局设置和共享 Codex 授权继续保留。远端机器、Agent 部署及 Docker 资源继续保留。[删除范围与接口契约](../api.md#删除-host)
+其他 Host、全局设置和共享 Codex 授权继续保留。远端机器、Agent 部署及 Docker 资源继续保留。[删除范围与接口契约](../api/host-removal.md)
 
 ## 后果
 

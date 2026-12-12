@@ -40,7 +40,7 @@ docker compose exec api cloudex-server reset-admin
 ### 配置两条网络路径
 
 - **默认 Compose 的本机 Host。** 使用 HTTP 回环控制台且 `CLOUDEX_GATEWAY_ORIGIN` 留空时，Workspace 在 Docker 私网通过 `http://cloudex-gateway:8081` 直连控制面。该端口只在 Workspace 网络监听，服务 `/g/v1`，不发布到宿主机。控制台、SSH Gateway、Agent 和 OAuth 回调在管理网络监听，沿用各自的宿主机端口绑定。
-- **自定义入口与远程 Host。** 将 `CLOUDEX_GATEWAY_ORIGIN` 设为所有需要使用托管授权的容器可解析、可通过受信任 TLS 连接的 HTTPS Origin。留空时优先使用 HTTPS 控制台 Origin。自定义入口将 `/g/v1/` 原路径转给 Go 控制面，允许 WebSocket 升级和长连接，关闭 SSE 缓冲和代理自动重试。远程 Host 需要可达的 HTTPS 入口，不能使用 Compose 的本机网络别名。从工作容器验证 DNS、TLS 和响应流。[配置示例](../.env.example) · [网关接口](api.md#workspace-推理网关)
+- **自定义入口与远程 Host。** 将 `CLOUDEX_GATEWAY_ORIGIN` 设为所有需要使用托管授权的容器可解析、可通过受信任 TLS 连接的 HTTPS Origin。留空时优先使用 HTTPS 控制台 Origin。自定义入口将 `/g/v1/` 原路径转给 Go 控制面，允许 WebSocket 升级和长连接，关闭 SSE 缓冲和代理自动重试。远程 Host 需要可达的 HTTPS 入口，不能使用 Compose 的本机网络别名。从工作容器验证 DNS、TLS 和响应流。[配置示例](../.env.example) · [网关接口](api/inference-gateway.md)
 
 若只启用了默认 Compose 的本机 HTTP 网关，远程 Host 上的 Workspace 仍可创建并使用 SSH、Git 和 Web Terminal，但新增或更改授权绑定会返回 `gateway_not_configured`。先配置该容器可达且信任的 HTTPS 推理入口，再重试绑定。
 
@@ -145,7 +145,7 @@ Agent 已连接但无法访问 Docker 时，Host 显示为 `degraded` 并给出�
 
 ## 移除远程 Host
 
-先删除归属该 Host 的 Workspace。若要在控制台清理已保留的卷，在移除 Host 前完成。等待未完成操作结束或取消可取消的操作，随后在远程 Host 的详情页选择 **删除主机**，核对名称和影响后确认。内置 `local` 受保护。删除会一并清理该登记的 Workspace 操作历史，远端机器、Agent 部署及 Docker 容器、卷、镜像和网络继续保留。[删除范围](api.md#删除-host)
+先删除归属该 Host 的 Workspace。若要在控制台清理已保留的卷，在移除 Host 前完成。等待未完成操作结束或取消可取消的操作，随后在远程 Host 的详情页选择 **删除主机**，核对名称和影响后确认。内置 `local` 受保护。删除会一并清理该登记的 Workspace 操作历史，远端机器、Agent 部署及 Docker 容器、卷、镜像和网络继续保留。[删除范围](api/host-removal.md)
 
 若页面显示删除结果待确认，选择 **重新检查**。页面确认主机仍在登记后即可重试。移除成功后，可按[加入远程 Host](#加入远程-host)用原名称登记，新登记会获得新的 Host ID。
 

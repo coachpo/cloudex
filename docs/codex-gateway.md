@@ -1,6 +1,6 @@
 # 双渠道 Codex 网关
 
-一份授权可供多个 Workspace 显式绑定。同一部署内的两个 Workspace 可以使用不同渠道。添加授权只建立该身份的记录。限流、权限失败和路由不可用只影响对应授权或请求，管理员可明确选择换绑。[配置与使用](operations.md#codex-网关) · [管理 API](api.md#codex-授权和绑定)
+一份授权可供多个 Workspace 显式绑定。同一部署内的两个 Workspace 可以使用不同渠道。添加授权只建立该身份的记录。限流、权限失败和路由不可用只影响对应授权或请求，管理员可明确选择换绑。[配置与使用](operations.md#codex-网关) · [管理 API](api/codex-grants.md)
 
 ## 渠道协议
 
@@ -17,11 +17,11 @@
 
 [启动器](../docker/workspace-codex.py)先读取当前授权的模型目录，再读取两份全局设置。每次启动使用独立的配置与指令快照；清除后，新进程不继承旧指令，已运行的进程仍使用各自的快照。同一授权代次在容器内共享会话历史。
 
-配置指定的模型不在可用目录中时，默认使用目录第一项。启动器保留已有的环境过滤规则，并把网关令牌加入 Shell 排除项。未绑定 Workspace 的 App Server 可以建立协议连接，但不能发起推理。[设置接口](api.md#codex-启动配置) · [运维](operations.md#配置-codex-启动文件) · [ADR 0008](adr/0008-codex-startup-settings.md)
+配置指定的模型不在可用目录中时，默认使用目录第一项。启动器保留已有的环境过滤规则，并把网关令牌加入 Shell 排除项。未绑定 Workspace 的 App Server 可以建立协议连接，但不能发起推理。[设置接口](api/settings.md#codex-启动配置) · [运维](operations.md#配置-codex-启动文件) · [ADR 0008](adr/0008-codex-startup-settings.md)
 
 ### 接入检查
 
-[从容器检查网关](../apps/api/internal/runtime/gateway_probe.py)使用当前实例凭据读取启动配置，检查 DNS、连接、适用的 TLS 与代理路由及鉴权。凭据保留在容器内，控制台仅显示诊断和排查入口。模型目录和推理可用性须另用实际 Codex 会话验证。[管理 API](api.md#codex-授权和绑定)
+[从容器检查网关](../apps/api/internal/runtime/gateway_probe.py)使用当前实例凭据读取启动配置，检查 DNS、连接、适用的 TLS 与代理路由及鉴权。凭据保留在容器内，控制台仅显示诊断和排查入口。模型目录和推理可用性须另用实际 Codex 会话验证。[管理 API](api/gateway-check.md)
 
 ## 授权身份和刷新
 
