@@ -1,12 +1,12 @@
 "use client";
 
 import { useT } from "@/components/i18n-provider";
-import { hostName } from "@/lib/i18n";
+import { hostName, statusName } from "@/lib/i18n";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, KeyRound, Plus, RadioTower, Server } from "lucide-react";
 import { useRef, useState } from "react";
-import { byteSize, canPlaceOnHost, hostImageReady, hostListQuery, hostPath, settingsQuery, stamp } from "@/lib/api";
+import { byteSize, canPlaceOnHost, hostImageState, hostListQuery, hostPath, settingsQuery, stamp } from "@/lib/api";
 import { HostEnrollmentPanel } from "@/components/host-enrollment";
 import { Empty, Loading, Notice, PageHeader, Status } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -39,6 +39,7 @@ export default function HostsPage() {
           </tr></thead>
           <tbody>{hosts.data.map(h => {
             const capacity = image && canPlaceOnHost(h, image) ? h.available : null;
+            const imageState = image && hostImageState(h, image);
             const Kind = h.connection_type === "ssh" ? KeyRound : h.id === "local" ? Server : RadioTower;
             return <tr key={h.id}>
               <td>
@@ -52,7 +53,9 @@ export default function HostsPage() {
               <td><Status state={h.status}/>
                 <span className="entry-secondary mobile-meta mt-1.5"><span className="sr-only">{t("scheduling")} </span><Status state={h.scheduling_state}/></span>
                 {h.status === "offline" && h.last_seen && <span className="entry-secondary">{t("lastSeenTime", { time: stamp(locale, h.last_seen) })}</span>}
-                {h.status === "online" && image && !hostImageReady(h, image) && <span className="entry-secondary">{t("workspaceImageMissing")}</span>}
+                {h.status === "online" && imageState && imageState !== "ready" && <span className="entry-secondary">
+                  {imageState === "image_unavailable" ? t("workspaceImageMissing") : statusName(t, imageState)}
+                </span>}
               </td>
               <td className="on-wide"><Status state={h.scheduling_state}/></td>
               <td className="numeric on-wide">{capacity ? (capacity.cpu_milli / 1000).toLocaleString(locale) : "—"}</td>

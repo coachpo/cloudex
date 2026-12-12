@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -222,4 +224,68 @@ func TestWorkspacePlacementUsesConfiguredHostDisk(t *testing.T) {
 	}
 	create["name"] = "second disk workspace"
 	a.expectProblem(http.MethodPost, "/workspaces", create, 409, "INSUFFICIENT_HOST_CAPACITY")
+}
+
+func TestWorkspacePlacementDistinguishesFailedImageProbe(t *testing.T) {
+	db, ctx := newDB(t), t.Context()
+	const serial, image = "local-test-serial", "workspace:default"
+	if err := db.SetLocalHostCertificate(ctx, serial); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetWorkspaceImage(ctx, image); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestAPI(t, &control.Control{Store: db})
+	a.login()
+	create := map[string]any{
+		"name":      "placement probe",
+		"placement": map[string]string{"type": "manual", "host_id": store.LocalHostID},
+	}
+	for _, step := range []struct {
+		name        string
+		status      store.ImageStatus
+		wantProblem string
+		wantDetail  string
+	}{
+		{"not yet reported", store.ImageStatus{}, "HOST_INCOMPATIBLE", "has not confirmed"},
+		{"confirmed missing", store.ImageStatus{Image: image}, "HOST_INCOMPATIBLE", "has not confirmed"},
+		{"check failed", store.ImageStatus{Image: image, ProbeFailed: true}, "HOST_IMAGE_CHECK_FAILED", "Could not check"},
+		{"recovered", store.ImageStatus{Image: image, Ready: true}, "", ""},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			a := a
+			a.t = t
+			var images []store.ImageStatus
+			if step.status.Image != "" {
+				images = append(images, step.status)
+			}
+			images = append(images, store.ImageStatus{Image: "workspace:other", Ready: true})
+			if err := db.Heartbeat(ctx, store.LocalHostID, serial, store.HostReport{
+				Healthy: true, Images: images, MaxOperations: 1, CPU: 4000, Memory: 8 << 30,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var host store.Host
+			a.call(http.MethodGet, "/hosts/local", nil, http.StatusOK, &host)
+			if host.Status != "online" || !slices.Equal(host.Images, images) {
+				t.Fatalf("Host image report = (%s, %+v), want online and %+v", host.Status, host.Images, images)
+			}
+			if step.wantProblem != "" {
+				res := a.raw(http.MethodPost, "/workspaces", testOrigin, "", create)
+				defer res.Body.Close()
+				var result struct {
+					Error struct{ Code, Message string }
+				}
+				if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+					t.Fatal(err)
+				}
+				if res.StatusCode != http.StatusConflict || result.Error.Code != step.wantProblem ||
+					!strings.Contains(result.Error.Message, step.wantDetail) {
+					t.Fatalf("placement response: status=%d error=%+v, want 409 %s containing %q", res.StatusCode, result.Error, step.wantProblem, step.wantDetail)
+				}
+			} else {
+				a.call(http.MethodPost, "/workspaces", create, http.StatusAccepted, nil)
+			}
+		})
+	}
 }

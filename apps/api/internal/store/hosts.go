@@ -18,7 +18,8 @@ var (
 	ErrHostOffline        = errors.New("selected host is unreachable")
 	ErrHostCordoned       = errors.New("selected host is cordoned")
 	ErrHostDisabled       = errors.New("selected host is disabled")
-	ErrHostIncompatible   = errors.New("selected host does not have the workspace image")
+	ErrHostIncompatible   = errors.New("required workspace image is not confirmed ready on the selected host")
+	ErrHostImageProbe     = errors.New("workspace image check failed on the selected host")
 	ErrHostMode           = errors.New("invalid host mode")
 	ErrLocalHostProtected = errors.New("the local host cannot be deleted")
 	ErrHostHasWorkspaces  = errors.New("host has workspaces")
@@ -32,8 +33,9 @@ type Resources struct {
 }
 
 type ImageStatus struct {
-	Image string `json:"image"`
-	Ready bool   `json:"ready"`
+	Image       string `json:"image"`
+	Ready       bool   `json:"ready"`
+	ProbeFailed bool   `json:"probe_failed,omitempty"`
 }
 
 type HostReport struct {
@@ -76,7 +78,8 @@ type Host struct {
 const hostFields = `h.id,h.name,h.scheduling_state,h.scheduling_version,h.created_at,h.last_seen,h.last_heartbeat_unix,coalesce(h.certificate_serial,''),
  h.connection_type,h.ssh_address,h.ssh_user,h.ssh_host_key,h.ssh_revision,h.connection_error,
  h.agent_version,h.engine,h.os,h.arch,h.healthy,h.max_operations,h.max_operations_target,h.running_containers,h.total_containers,
- (SELECT json_group_array(json_object('image',image,'ready',json(CASE WHEN ready THEN 'true' ELSE 'false' END)) ORDER BY image)
+ (SELECT json_group_array(json_object('image',image,'ready',json(CASE WHEN ready THEN 'true' ELSE 'false' END),
+  'probe_failed',json(CASE WHEN probe_failed THEN 'true' ELSE 'false' END)) ORDER BY image)
   FROM host_images WHERE host_id=h.id),
  c.cpu_allocatable,c.memory_allocatable,c.disk_allocatable,c.cpu_reserved,c.memory_reserved,c.disk_reserved`
 
@@ -305,7 +308,7 @@ func (s *Store) heartbeat(ctx context.Context, id, identityPredicate string, ide
 			return err
 		}
 		for _, image := range report.Images {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO host_images(host_id,image,ready) VALUES(?,?,?)`, id, image.Image, image.Ready); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO host_images(host_id,image,ready,probe_failed) VALUES(?,?,?,?)`, id, image.Image, image.Ready, image.ProbeFailed); err != nil {
 				return err
 			}
 		}

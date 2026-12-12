@@ -287,6 +287,10 @@ func (s *Server) git(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g, e := control.Git(ctx, s.EngineFor(ws.HostID), v.ID)
+	if errors.Is(e, control.ErrGitSnapshot) {
+		problem(w, r, http.StatusServiceUnavailable, "GIT_SNAPSHOT_FAILED", "Could not read the Git snapshot. Check the repository in the workspace terminal.")
+		return
+	}
 	dockerSend(w, r, g, e)
 }
 func (s *Server) logs(w http.ResponseWriter, r *http.Request) {

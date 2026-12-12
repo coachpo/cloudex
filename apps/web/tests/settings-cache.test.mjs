@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { environmentManager, QueryClient, QueryObserver } from "@tanstack/react-query";
-import { APIError, canPlaceOnHost, change, hostListQuery, repositoryCredentialPath, saveSetting, settingsQuery,
+import { APIError, canPlaceOnHost, change, hostListQuery, hostPlacementIssue, repositoryCredentialPath, saveSetting, settingsQuery,
   templatesQuery, workspaceImageDraft } from "../lib/api.ts";
 
 test("a delayed settings acknowledgement cannot replace a newer read", async (t) => {
@@ -102,6 +102,20 @@ test("whitespace around the saved image does not retain a draft over later setti
   assert.equal(workspaceImageDraft(edited, later), undefined);
 });
 
+test("the placement picker distinguishes an image check failure and requires a ready report", () => {
+  const host = { status: "online", scheduling_state: "enabled", images: [
+    { image: "workspace:check-failed", ready: false, probe_failed: true },
+    { image: "workspace:missing", ready: false },
+    { image: "workspace:ready", ready: true },
+  ] };
+  assert.equal(hostPlacementIssue(host, "workspace:check-failed"), "image_check_failed");
+  assert.equal(hostPlacementIssue(host, "workspace:missing"), "image_unavailable");
+  assert.equal(hostPlacementIssue(host, "workspace:not-reported"), "image_unavailable");
+  assert.equal(canPlaceOnHost(host, "workspace:check-failed"), false);
+  assert.equal(canPlaceOnHost(host, "workspace:missing"), false);
+  assert.equal(canPlaceOnHost(host, "workspace:not-reported"), false);
+  assert.equal(canPlaceOnHost(host, "workspace:ready"), true);
+});
 
 test("deleting a saved repository credential accepts an empty 204 reply", async (t) => {
   const path = repositoryCredentialPath("workspace");

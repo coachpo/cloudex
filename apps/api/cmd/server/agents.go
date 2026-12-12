@@ -151,7 +151,7 @@ func startAgentServices(ctx context.Context, db *store.Store, instance string, k
 func reportedImages(inventory agentlink.Inventory) []store.ImageStatus {
 	images := make([]store.ImageStatus, 0, len(inventory.Images))
 	for _, status := range inventory.Images {
-		images = append(images, store.ImageStatus{Image: status.Image, Ready: status.Ready})
+		images = append(images, store.ImageStatus{Image: status.Image, Ready: status.Ready, ProbeFailed: status.ProbeFailed})
 	}
 	return images
 }

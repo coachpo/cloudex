@@ -10,7 +10,7 @@
 |---|---|
 | 初始化、登录、会话和修改账号 | [账号和 Cookie](../apps/api/internal/httpapi/auth.go) |
 | 默认镜像、接入地址和 Codex 启动配置 | [控制面设置](../apps/api/internal/httpapi/settings.go) · [Codex 启动配置](#codex-启动配置) |
-| Host 登记、删除、凭据更新、调度状态、盘点、容量和并发 | [Host 接口](../apps/api/internal/httpapi/hosts.go)、[删除 Host](#删除-host)、[保留卷](#保留卷)、[SSH 直连接口](../apps/api/internal/httpapi/ssh_hosts.go)与[Host 状态](../apps/api/internal/store/hosts.go) |
+| Host 登记、删除、凭据更新、调度状态、盘点、容量和并发 | [Host 接口](../apps/api/internal/httpapi/hosts.go)、[删除 Host](#删除-host)、[保留卷](#保留卷)、[SSH 直连 Host](#ssh-直连-host)与[Host 状态](../apps/api/internal/store/hosts.go) |
 | Codex 授权、Workspace 绑定和实例凭据 | [管理 API 源码](../apps/api/internal/httpapi/grants.go) · [授权和绑定](#codex-授权和绑定) · [推理请求](#workspace-推理网关) |
 | Workspace 创建、放置、操作回执、历史、日志、指标与 Git | [Workspace 接口](../apps/api/internal/httpapi/workspaces.go)与[生命周期契约](workspace-lifecycle.md) |
 | 管理员公钥与 Workspace 连接信息 | [公钥接口](../apps/api/internal/httpapi/ssh.go)与[SSH 接入契约](workspace-access.md#ssh-接入信息) |
@@ -21,7 +21,7 @@ SSH 公钥设置接受 `public_keys` 数组，替换全局列表。空数组撤�
 
 `PUT /api/v1/settings/access` 整体替换 SSH 主机名 `ssh_host` 和 Agent 公开地址 `agent_public_address`，两项必填。`PATCH /api/v1/settings/access` 只更新提供的字段；至少提供一项，值必须为字符串，空字符串清除对应设置。一次请求中的改动原子提交，成功返回本次提交的字段。同一字段以最后提交的值为准。SSH 主机名为空时使用绑定地址，新签发的注册材料使用当前 Agent 公开地址。
 
-默认工作镜像的修改立即适用于模板和新建的 Workspace。Host 的镜像就绪记录覆盖当前默认镜像和归属该 Host 的未删除 Workspace 所用镜像。完整 Docker 镜像清单另行查询。[默认工作镜像](operations.md#默认工作镜像)
+默认工作镜像的修改立即适用于模板和新建的 Workspace。Host 的 `images` 反映最近一次盘点，目标是当前默认镜像和归属该 Host 的未删除 Workspace 所用镜像。设置更新后，盘点可能尚未包含新镜像；没有记录不代表缺失。报告中的 `ready: true` 表示确认存在，`ready: false` 表示确认缺失，但带有 `probe_failed: true` 时表示 Agent 未能完成检查，不代表镜像缺失或 Host 失联。在线且允许放置的 Host 上，检查失败返回 `409 HOST_IMAGE_CHECK_FAILED`；镜像未报告或确认缺失返回 `409 HOST_INCOMPATIBLE`。完整 Docker 镜像清单另行查询。[默认工作镜像](operations.md#默认工作镜像)
 
 Cordon 或禁用的 Host 也可调整磁盘预留容量和操作并发上限。[磁盘预留](operations.md#主机磁盘预留容量) · [操作并发](operations.md#主机操作并发上限)
 
@@ -67,16 +67,20 @@ Cordon 或禁用的 Host 也可调整磁盘预留容量和操作并发上限。[
 
 | 方法与路径 | 请求和成功结果 |
 |---|---|
-| `POST /hosts/ssh/probe` | 发送 `address`（含端口），在用户认证前读取主机公钥。返回 `200`、OpenSSH 格式的 `host_key` 和 SHA256 `fingerprint`。管理员须通过独立可信渠道核对指纹。 |
+| `POST /hosts/ssh/probe` | 发送 `address`（含端口），在用户认证前读取普通主机公钥。返回 `200`、OpenSSH 格式的 `host_key` 和 SHA256 `fingerprint`。管理员须通过独立可信渠道核对指纹。 |
 | `POST /hosts/ssh` | 发送 `name`、`address`、`username`、已核对的 `host_key`，以及 `password` 或 `private_key`（可附 `passphrase`）。验证登录、Docker 和专用 bridge 后，返回 `201`、Host 和 `Location`。验证过程可在远端创建缺失的工作网络。 |
 | `PUT /hosts/{id}/ssh` | 对 SSH Host 提交原地址、原用户名、核对后的主机公钥和完整新凭据。验证成功返回 `200` 和原 ID 的 Host，并重建控制连接。 |
 | `POST /hosts/{id}/ssh/reconnect` | 已在线时返回当前状态。先前在线的 Host 降级时，在原连接上重新检查 Docker，保留已有会话。离线或首次盘点尚未成功时，用已保存的凭据和主机公钥重新建连。 |
 
-探测失败返回 `502 SSH_PROBE_FAILED`。验证时如远端密钥与请求中的公钥不同，返回 `409 SSH_HOST_KEY_CHANGED`；认证、Docker 或 bridge 检查失败返回 `422 SSH_CONNECTION_FAILED`。已登记的 SSH Host 在后续连接失败时通过 `connection_error` 报告原因。[SSH 直连接口](../apps/api/internal/httpapi/ssh_hosts.go)
+Host 须提供受支持的普通主机公钥。探测失败（包括只提供证书）返回 `502 SSH_PROBE_FAILED`，在 `host_key` 提交证书返回 `400 INVALID_REQUEST`。控制面在发送登录凭据前核对公钥；不匹配返回 `409 SSH_HOST_KEY_CHANGED`。认证、Docker 或 bridge 检查失败返回 `422 SSH_CONNECTION_FAILED`。已登记的 SSH Host 在后续连接失败时通过 `connection_error` 报告原因。若原登记固定的是证书，控制面按主机密钥变更处理并停止自动重连；通过可信渠道核对普通公钥后再更新凭据。[连接条件与核对步骤](operations.md#ssh-直连) · [SSH 直连接口](../apps/api/internal/httpapi/ssh_hosts.go)
 
 ## Workspace 仓库凭据
 
 管理接口返回配置状态和用户名，令牌只写。[凭据接口](../apps/api/internal/httpapi/repository_credential.go)定义输入格式与删除响应。[仓库凭据](workspace-lifecycle.md#仓库凭据)说明创建重试、更新和撤销对已有容器的影响。
+
+## Workspace Git 快照
+
+`GET /api/v1/workspaces/{workspace}/git` 读取当前运行容器的[Git 快照](workspace-lifecycle.md#git-快照)。快照命令失败或返回的快照无法读取时返回 `503 GIT_SNAPSHOT_FAILED`，区别于 Host 失联的 `503 HOST_UNREACHABLE` 和其他运行时调用失败的 `503 RUNTIME_UNAVAILABLE`。
 
 ## Codex 授权和绑定
 
@@ -85,7 +89,7 @@ Cordon 或禁用的 Host 也可调整磁盘预留容量和操作并发上限。[
 | 方法与路径 | 外部契约 |
 |---|---|
 | `GET /grants` | 返回控制面已保存的授权渠道、注册、已验证身份、状态及引用它的 Workspace。读取列表不会发起上游查询、令牌刷新或试推理。Workspace 的运行实例就绪状态从绑定接口读取。 |
-| `POST /grant-authorizations` | 提交 `channel`（`codex` 或 `chatgpt`）。重新授权时同时提交 `grant_id`，渠道及预期身份从现有授权确定。默认 `method: "browser"` 返回 `id` 和 `authorization_url`。仅 `codex` 可指定 `method: "device_code"`，返回 `id` 和 `device`，其中含 `verification_url` 与 `user_code`。 |
+| `POST /grant-authorizations` | 提交 `channel`（`codex` 或 `chatgpt`）。重新授权时同时提交 `grant_id`，渠道及预期身份从现有授权确定。默认 `method: "browser"` 返回 `id` 和 `authorization_url`；授权存有已验证邮箱时，ChatGPT 重授权链接会用它作为 `login_hint`。仅 `codex` 可指定 `method: "device_code"`，返回 `id` 和 `device`，其中含 `verification_url` 与 `user_code`。 |
 | `GET /grant-authorizations/{id}` | 发起授权的管理员会话查询尝试进度。换码和身份校验成功后返回待确认的身份。 |
 | `POST /grant-authorizations/{id}/callback` | 发起浏览器授权的原会话可提交 `{"callback_url":"…"}`。回调地址与 `state` 必须匹配该尝试。与自动回调共享一次性 `state`。换码及身份校验成功返回 `204`，仍须查询待确认身份并确认保存。 |
 | `DELETE /grant-authorizations/{id}` | 发起会话取消未过期的设备码尝试并停止轮询。成功返回 `204`。正在确认保存时返回 `409 authorization_confirming`。 |

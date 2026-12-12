@@ -4,7 +4,7 @@ import { useT } from "@/components/i18n-provider";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { CircleAlert, GitBranch, GitCompare, Info, KeyRound, Layers, LayoutDashboard, Pause, RefreshCw, ScrollText, Server, Settings2, SquareTerminal, Trash2, TriangleAlert } from "lucide-react";
 import { Lifecycle, type LifecycleFeedback, type LifecycleReceipt } from "./lifecycle";
 import { Operations, operationName } from "./operations";
@@ -40,8 +40,25 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
   const hostID=workspace?.assigned_host_id??"";
   const host=useQuery({...hostQuery(hostID),enabled:!!hostID});
   const o=useQuery(scoped<Operation[]>(id,"operations",missing?undefined:1500));
-  const access=useQuery(scoped<WorkspaceAccess>(id,"access",3500,
-    !!workspace && view==="access"));
+  const activeOperation=o.data?.find(op=>active(op.status));
+  const accessEnabled=!!workspace && view==="access";
+  const access=useQuery({ ...scoped<WorkspaceAccess>(id,"access",undefined,accessEnabled),
+    staleTime:0,
+    // A ready check runs ssh-keyscan inside the container. Poll transitions more often than steady state.
+    refetchInterval:query=>query.state.status==="success"&&query.state.data?.status==="ready"?30_000:3_500 });
+  const hostStatus=host.data?.status??"online";
+  const hostDisabled=host.data?.scheduling_state==="disabled";
+  const accessObservation=accessEnabled
+    ? `${id}:${workspace.generation}:${workspace.observed_state}:${workspace.paused}:${!!activeOperation}:${hostStatus}:${hostDisabled}`
+    : undefined;
+  const lastAccessObservation=useRef(accessObservation);
+  useEffect(()=>{
+    const previous=lastAccessObservation.current;
+    lastAccessObservation.current=accessObservation;
+    if(previous&&accessObservation&&previous!==accessObservation) {
+      void client.invalidateQueries({queryKey:["access",id]});
+    }
+  },[accessObservation,client,id]);
   const deletion=o.data?.find(op=>op.id===deleting);
   // The Workspace disappears in the same commit that completes its Delete.
   const deleted=!!deleting&&(missing||deletion?.status==="succeeded");
@@ -61,13 +78,11 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
   }
   const w=workspace;
   const state=workspaceState(w);
-  const activeOperation=o.data?.find(op=>active(op.status));
   const busy=!!activeOperation||["creating","rebuilding","deleting"].includes(w.observed_state);
   const reachable=!!host.data&&hostReady(host.data);
   const unreachable=!!host.data&&!reachable;
   const containerRunning=w.observed_state==="running";
   const running=containerRunning&&reachable&&!busy;
-  const hostDisabled=host.data?.scheduling_state==="disabled";
   const operationDispatched=activeOperation&&(activeOperation.status==="running"||activeOperation.attempts>0);
   const terminalReady=running&&!hostDisabled;
   const terminalCanConnect=terminalReady&&!!o.data;

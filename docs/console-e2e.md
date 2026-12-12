@@ -35,6 +35,7 @@
 | [Start / Stop 失败反馈](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Workspace Access 页分别发起 Start 和 Stop，模拟返回 `202` 后操作失败，Workspace 保持原状态，同时返回无关的同类失败。分别重试并模拟成功。在 Terminal 页另模拟无法确认 Start 结果，先让操作和 Workspace 报告相同原因，再让 Workspace 报告不同的观测结果。 | Access 页显示本次失败的原因，Start 失败仍为 `Stopped`，Stop 失败仍为 `Running`。无关错误不出现，重试清除旧提示。Terminal 页不重复显示同一原因，操作失败与之后不同的观测原因分别可见。 |
 | [Access 的 Start 同因去重](../apps/web/tests/lifecycle-feedback.browser.js) | 在 Access 发起 Start。收到回执后，分别让操作失败和 Workspace/SSH 同因错误先到。保持旧接入响应时改变 Workspace 原因，再让接入报告另一个原因。另让接入请求本身返回带原 Start 文案的 `409`，使用 Retry 后恢复，并保留旧操作记录重载页面。 | 相同原因只显示一次；若操作列表仍显示排队，则不提前提示 Start 失败。接入状态和 Retry 保留，不同的 Workspace 和 SSH 原因分别可见。独立的 `409` 即使同文案仍在 SSH 区域显示。暂停正常轮询后，去重状态与 `409` 状态下的 Retry 均触发接入查询；成功响应清除 `409`。历史 Start 不影响重载后的 SSH 提示。 |
 | [Access Retry 保持焦点](../apps/web/tests/lifecycle-feedback.browser.js) | 保持 Workspace 失败原因和同因的 Access `200` 状态。聚焦 Retry 后连续按两次 Enter，不重新聚焦；两次响应依次为同文案的独立 `409` 和原来的 `200 unavailable`。 | 两次均发出接入 GET，响应后焦点均留在 Retry。`409` 时独立错误单列；恢复后只显示一次同因，SSH 状态仍为 `Unavailable`。 |
+| [就绪后的 Access 轮询](../apps/web/tests/lifecycle-feedback.browser.js) | 等待 SSH 就绪，用浏览器时钟核对 30 秒轮询。模拟 SSH Host 先降级但仍能连接、再离线；恢复后快速离开并返回 Access。另模拟另一客户端排队和取消 Rebuild，以及 Workspace 换代后首次接入查询失败。 | 稳定就绪以 30 秒轮询；Host 从降级转离线、返回 Access、排队、取消和换代均触发重新核验，不等慢轮询。临时失败后恢复快速刷新。 |
 | [不完整的操作回执](../apps/web/tests/console.browser.js) · [生命周期重试](../apps/web/tests/lifecycle-feedback.browser.js) | 创建 Workspace 时先断开响应，再对重试返回缺少操作字段的 `202`，第三次返回有效回执。在 Access 页发起 Rebuild，先返回同样不完整的回执，再从错误提示重试。 | 创建表单留在原页并显示错误，只在收到有效回执后打开对应 Workspace 的 Access 页。Rebuild 也显示错误，重试收到有效回执后显示排队状态。各自的重试始终使用原请求的幂等键。 |
 | [两个标签页编辑设置](../apps/web/tests/console.browser.js) | 在设置页编辑两项接入地址。模拟另一标签页依次把 SSH 主机名保存为本页草稿值、再保存为另一新值；在本页保存其余改动。对 Codex 配置和全局指令分别验证只修改其中一项的提交。 | SSH 主机名跟随服务端，Agent 地址未保存的编辑保留。写入请求只带用户修改的字段；在提交时交错保存其他字段也不会被覆盖。 |
 | [在途操作总数](../apps/web/tests/operations-summary.browser.js) | 工作区列表的最近操作不包含仍在排队或运行的旧操作；总数响应包含它们。令总数请求暂时失败，再恢复并让旧操作结束。 | 在途总数计入较早的操作，请求失败时显示未知，恢复后刷新为 0。最近操作列表仍有独立的条数上限。 |
@@ -53,6 +54,8 @@
 | [Codex 网关接入检查](../apps/web/tests/grants.browser.js) | 在 Access 页查看已安装的凭据，执行检查，先返回 `tls_failed`，再重试并返回 `reachable`。从本区打开授权设置。 | 打开页面不触发网关检查。每次手动检查只发出一个请求，依次显示 TLS 排查提示与鉴权成功。授权链接打开同一 Workspace 的绑定设置。 |
 
 ## 当前验收记录
+
+2026-12-12，基于 `b85fd4013342a03e63373725bd0b97fae2b60fd6` 的未提交工作区，在 Chromium 158.0.8127.18 和本地 Next.js 生产构建上通过 `lifecycle-feedback.browser.js` 和 `console.browser.js`。使用模拟 API 验证 SSH 就绪后前 28 秒不轮询、跨过 30 秒周期后刷新；Host 降级后离线、快速返回 Access、排队、取消和换代均提前触发核验，临时失败后恢复快速刷新。未实测容器日志量。
 
 2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在 Chromium 158.0.8127.18 和本地 Next.js 生产构建上通过 `console.browser.js`、`operations-summary.browser.js`、`retained-volumes.browser.js` 和 `host-removal.browser.js`。设置请求保留交错写入的另一字段；在途计数独立于最近列表，请求错误显示未知，恢复后归零；保留卷空清单不刷新页面也能显示后来产生的记录。
 

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,14 +52,34 @@ const (
 )
 
 var ErrHostKeyChanged = errors.New("SSH host key has changed")
+var errHostCertificate = errors.New("SSH host certificates are not supported")
 
-// Probe retrieves the negotiated host key and stops before user authentication.
+// ParseHostPublicKey parses a single bare OpenSSH public key for pinning.
+func ParseHostPublicKey(value string) (ssh.PublicKey, error) {
+	key, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(value))
+	if err != nil || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("invalid SSH host public key")
+	}
+	if _, ok := key.(*ssh.Certificate); ok {
+		return nil, errHostCertificate
+	}
+	return key, nil
+}
+
+// Probe retrieves a bare host public key and stops before user authentication.
 func Probe(ctx context.Context, address string) (ssh.PublicKey, error) {
 	var hostKey ssh.PublicKey
 	retrieved := errors.New("SSH host key retrieved")
+	// Pin the public key even on servers that also advertise a certificate.
+	algorithms := slices.DeleteFunc(ssh.SupportedAlgorithms().HostKeys, func(algorithm string) bool {
+		return strings.Contains(algorithm, "-cert-v01@")
+	})
 	_, err := handshake(ctx, address, &ssh.ClientConfig{
-		HostKeyAlgorithms: ssh.SupportedAlgorithms().HostKeys,
+		HostKeyAlgorithms: algorithms,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			if _, ok := key.(*ssh.Certificate); ok {
+				return errHostCertificate
+			}
 			hostKey = key
 			return retrieved
 		},
@@ -70,9 +91,13 @@ func Probe(ctx context.Context, address string) (ssh.PublicKey, error) {
 }
 
 func Connect(ctx context.Context, cfg Config) (*Client, error) {
-	pinned, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(cfg.HostKey))
-	if err != nil || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("invalid SSH host public key")
+	pinned, err := ParseHostPublicKey(cfg.HostKey)
+	if err != nil {
+		if errors.Is(err, errHostCertificate) {
+			// A stored certificate requires fresh verification of the bare key.
+			return nil, fmt.Errorf("%w: %w", ErrHostKeyChanged, err)
+		}
+		return nil, err
 	}
 	if cfg.User == "" {
 		return nil, errors.New("SSH username required")
@@ -96,11 +121,8 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, errors.New("provide an SSH password or private key")
 	}
 	algorithms := []string{pinned.Type()}
-	switch pinned.Type() {
-	case ssh.KeyAlgoRSA:
+	if pinned.Type() == ssh.KeyAlgoRSA {
 		algorithms = []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}
-	case ssh.CertAlgoRSAv01:
-		algorithms = []string{ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01}
 	}
 	config := &ssh.ClientConfig{
 		User: cfg.User, Auth: []ssh.AuthMethod{auth}, HostKeyAlgorithms: algorithms,

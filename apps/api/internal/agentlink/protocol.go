@@ -27,8 +27,9 @@ type Inventory struct {
 }
 
 type ImageStatus struct {
-	Image string `json:"image"`
-	Ready bool   `json:"ready"`
+	Image       string `json:"image"`
+	Ready       bool   `json:"ready"`
+	ProbeFailed bool   `json:"probe_failed,omitempty"`
 }
 
 type AgentConfig struct {

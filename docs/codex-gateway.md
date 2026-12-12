@@ -13,7 +13,7 @@ Cloudex 由同一个 Go 控制面持有上游授权，并向工作容器提供 R
 | 模型目录 | 通常为 `GET https://chatgpt.com/backend-api/codex/models?client_version=<固定版本>`，由服务端可信 workspace 路由决定实际目的地。 | `GET https://api.openai.com/v1/models`，使用该注册的 access token。 |
 | Responses | 通常为 `https://chatgpt.com/backend-api/codex/responses`（WS 使用 `wss`），带账号头及固定版 WS beta 头。 | `https://api.openai.com/v1/responses`（WS 使用 `wss`），使用该注册的 access token。HTTP 使用 `store:false`、`stream:true` 和完整输入历史。 |
 
-两渠道的 OAuth、身份、令牌、头和目录各自解释。邮箱只用于显示。ChatGPT 缺少 `chatgpt.tokens.use.direct` 时，可识别登录身份，推理标为未授权。Codex 专属 workspace 分别确认模型目录和 Responses 路由，返回未经可信发现的目标或缺失专属路由时停止对应环节。[固定版 Codex 源码](https://github.com/openai/codex/tree/3d86e43b075adeba2193ec5c22ac92f55afd82e6) · [ChatGPT 注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [ChatGPT 模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+两渠道的 OAuth、身份、令牌、头和目录各自解释。邮箱不作为身份依据。ChatGPT 缺少 `chatgpt.tokens.use.direct` 时，可识别登录身份，推理标为未授权。Codex 专属 workspace 分别确认模型目录和 Responses 路由，返回未经可信发现的目标或缺失专属路由时停止对应环节。[固定版 Codex 源码](https://github.com/openai/codex/tree/3d86e43b075adeba2193ec5c22ac92f55afd82e6) · [ChatGPT 注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [ChatGPT 模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
 
 启动器从当前授权的目录生成[固定版 Codex](../apps/api/internal/codexupstream/client.go) 的模型快照。可见 slug 和客户端可编码能力共同决定可用模型。ChatGPT 的预览针对 function/custom 工具使用 namespace 或 `additional_tools`。若一个模型和客户端组合会产生不受支持的工具请求，返回模型或字段错误。每次提交继续按当前授权和能力检查。[ChatGPT 预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
@@ -29,7 +29,7 @@ Workspace 的 **Access → Codex 网关** 显示当前绑定和凭据安装状�
 
 ## 授权身份和刷新
 
-授权创建后，渠道与身份固定。重授权确认同一注册、同一 subject，以及适用的上游用户和 workspace 后替换整份授权。选择了其他身份时，本次结果作废。成功替换递增授权代次 `grant_epoch`，已有绑定保留，旧会话上下文失去续写资格。
+授权创建后，渠道与身份固定。ChatGPT 重授权时，如果保存了已验证的邮箱，授权链接会用它作为登录提示。重授权确认同一注册、同一 subject，以及适用的上游用户和 workspace 后替换整份授权。选择了其他身份时，本次结果作废。成功替换递增授权代次 `grant_epoch`，已有绑定保留，旧会话上下文失去续写资格。
 
 校验令牌的生效时间时，控制面容许本机时钟落后签发方至多 2 分钟；落后更多时登录和刷新都会失败，需先校准控制面所在主机或 VM 的时钟。上游以 401 拒绝访问令牌时，下一次请求先刷新该授权一次，不受 `earliest_refresh_at` 限制，但仍遵守临时失败的退避；被拒绝的那次请求仍返回 401。由这次刷新得到的令牌，或刷新失败后仍在使用的令牌，再被拒绝时不再提前刷新。同一授权的并发请求共享刷新。正常刷新在事务内保存轮换令牌与元数据，推进 `token_version`。原身份的流可继续到原连接截止，新握手和新 POST 使用有效新 token。明确临时失败会保留授权，明确失效或疑似已兑换却未完成持久化时要求重新授权。刷新的版本与尝试标识阻止迟到回包修改已被替换或断开的授权。[ChatGPT 会话时效](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [ChatGPT 刷新错误](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery#refresh-errors)
 

@@ -32,6 +32,19 @@ func signer(t *testing.T) ssh.Signer {
 	return s
 }
 
+func hostCertificate(t *testing.T, host ssh.Signer) ssh.Signer {
+	t.Helper()
+	cert := &ssh.Certificate{Key: host.PublicKey(), CertType: ssh.HostCert, ValidPrincipals: []string{"localhost"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, signer(t)); err != nil {
+		t.Fatal(err)
+	}
+	certified, err := ssh.NewCertSigner(cert, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return certified
+}
+
 func testHost(t *testing.T, config *ssh.ServerConfig, accept func(ssh.NewChannel)) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -65,20 +78,29 @@ func testHost(t *testing.T, config *ssh.ServerConfig, accept func(ssh.NewChannel
 
 func TestPinBeforeSendingPassword(t *testing.T) {
 	host := signer(t)
+	certified := hostCertificate(t, host)
 	var authCalls atomic.Int32
 	config := &ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
 		authCalls.Add(1)
 		return nil, nil
 	}}
 	config.AddHostKey(host)
+	config.AddHostKey(certified)
 	address := testHost(t, config, nil)
 	key, err := Probe(t.Context(), address)
 	if err != nil || !bytes.Equal(key.Marshal(), host.PublicKey().Marshal()) {
-		t.Fatalf("probe returned incorrect key: %v", err)
+		t.Fatalf("probe did not return the bare public key: %v", err)
 	}
 	cfg := Config{Address: address, User: "operator", Password: "test", HostKey: string(ssh.MarshalAuthorizedKey(signer(t).PublicKey()))}
 	if _, err := Connect(t.Context(), cfg); !errors.Is(err, ErrHostKeyChanged) {
 		t.Fatalf("changed key: %v", err)
+	}
+	cfg.HostKey = string(ssh.MarshalAuthorizedKey(certified.PublicKey()))
+	if client, err := Connect(t.Context(), cfg); !errors.Is(err, ErrHostKeyChanged) {
+		if client != nil {
+			client.Close()
+		}
+		t.Fatalf("certificate pin must require host-key re-verification: %v", err)
 	}
 	if authCalls.Load() != 0 {
 		t.Fatal("credentials sent before host key confirmation")
@@ -91,6 +113,14 @@ func TestPinBeforeSendingPassword(t *testing.T) {
 	c.Close()
 	if authCalls.Load() != 1 {
 		t.Fatal("confirmed host did not receive credentials")
+	}
+}
+
+func TestProbeRejectsCertificateOnlyHost(t *testing.T) {
+	config := &ssh.ServerConfig{NoClientAuth: true}
+	config.AddHostKey(hostCertificate(t, signer(t)))
+	if _, err := Probe(t.Context(), testHost(t, config, nil)); err == nil {
+		t.Fatal("probe succeeded without a bare host public key")
 	}
 }
 

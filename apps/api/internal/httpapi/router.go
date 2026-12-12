@@ -191,7 +191,9 @@ func failure(w http.ResponseWriter, r *http.Request, e error) {
 	case errors.Is(e, store.ErrHostDisabled):
 		problem(w, r, 409, "HOST_DISABLED", "The selected Host is disabled.")
 	case errors.Is(e, store.ErrHostIncompatible):
-		problem(w, r, 409, "HOST_INCOMPATIBLE", "The selected Host does not have the required Workspace image.")
+		problem(w, r, 409, "HOST_INCOMPATIBLE", "The selected Host has not confirmed that the required Workspace image is ready.")
+	case errors.Is(e, store.ErrHostImageProbe):
+		problem(w, r, 409, "HOST_IMAGE_CHECK_FAILED", "Could not check the required Workspace image on the selected Host. Try again.")
 	case errors.Is(e, store.ErrHostMode), errors.Is(e, store.ErrInvalidEnrollment):
 		bad(w, r, e.Error())
 	default:

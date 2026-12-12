@@ -89,7 +89,7 @@ func (s *Service) prepareAuthorization(ctx context.Context, owner, channel, gran
 		if channel != g.Channel {
 			return nil, false, &Error{Status: http.StatusConflict, Code: "channel_mismatch", Message: "Use the original grant's sign-in channel."}
 		}
-		a.previous = codexupstream.Grant{ClientID: g.ClientID, Subject: g.Subject, UserID: g.UpstreamUserID, AccountID: g.UpstreamWorkspaceID}
+		a.previous = codexupstream.Grant{ClientID: g.ClientID, Subject: g.Subject, UserID: g.UpstreamUserID, AccountID: g.UpstreamWorkspaceID, Email: g.Email}
 		a.epoch = g.GrantEpoch
 		consent = g.Status == store.GrantMissingScope
 	}

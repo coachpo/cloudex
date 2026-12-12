@@ -597,14 +597,20 @@ func TestRestartedResetDoesNotPurgeTheNewProjectVolume(t *testing.T) {
 	}
 }
 
-type delayedPurgeEngine struct {
+type lifecycleVolumeEngine struct {
 	*lifecycleEngine
 	projects  map[int]string
+	sshVolume string
 	delayNext func(func())
 }
 
-func (e *delayedPurgeEngine) Purge(ctx context.Context, s runtime.Spec, _ bool) error {
-	remove := func() { delete(e.projects, s.ProjectVolumeRevision) }
+func (e *lifecycleVolumeEngine) Purge(_ context.Context, s runtime.Spec, purgeAll bool) error {
+	remove := func() {
+		delete(e.projects, s.ProjectVolumeRevision)
+		if purgeAll {
+			e.sshVolume = ""
+		}
+	}
 	if delay := e.delayNext; delay != nil {
 		e.delayNext = nil
 		delay(remove)
@@ -614,11 +620,18 @@ func (e *delayedPurgeEngine) Purge(ctx context.Context, s runtime.Spec, _ bool) 
 	return nil
 }
 
-func (e *delayedPurgeEngine) Ensure(ctx context.Context, s runtime.Spec) (runtime.Container, error) {
+func (e *lifecycleVolumeEngine) Ensure(ctx context.Context, s runtime.Spec) (runtime.Container, error) {
+	ci, err := e.lifecycleEngine.Ensure(ctx, s)
+	if err != nil {
+		return ci, err
+	}
 	if _, ok := e.projects[s.ProjectVolumeRevision]; !ok {
 		e.projects[s.ProjectVolumeRevision] = "fresh project"
 	}
-	return e.lifecycleEngine.Ensure(ctx, s)
+	if e.sshVolume == "" {
+		e.sshVolume = ci.ID
+	}
+	return ci, nil
 }
 
 func TestDelayedResetPurgeCannotRemoveReplacement(t *testing.T) {
@@ -627,7 +640,7 @@ func TestDelayedResetPurgeCannotRemoveReplacement(t *testing.T) {
 	worker, stop := context.WithCancel(ctx)
 	defer stop()
 	var delayed func()
-	engine := &delayedPurgeEngine{
+	engine := &lifecycleVolumeEngine{
 		lifecycleEngine: &lifecycleEngine{containers: map[int]*runtime.Container{1: &ci}},
 		projects:        map[int]string{0: "old project"},
 		delayNext:       func(remove func()) { delayed = remove; stop() },
@@ -660,6 +673,80 @@ func TestDelayedResetPurgeCannotRemoveReplacement(t *testing.T) {
 	rebuilt := runOperation(t, c, w.ID, "rebuild", false)
 	if rebuilt.Status != "succeeded" || len(engine.projects) != 1 || engine.projects[reset.ProjectVolumeRevision] != "user data" {
 		t.Fatalf("rebuild changed the project volume: %+v %v", rebuilt, engine.projects)
+	}
+}
+
+func TestRetainedVolumePurgeAfterReset(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "volumes.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	w := store.Workspace{ID: store.ID(), Name: "volumes", Image: "fixture", Branch: "main",
+		CPU: 500, Memory: 512, Disk: 1024, Desired: "running"}
+	engine := &lifecycleVolumeEngine{
+		lifecycleEngine: &lifecycleEngine{containers: make(map[int]*runtime.Container)},
+		projects:        make(map[int]string),
+	}
+	c := &Control{Store: db, Engine: engine}
+	complete := func(op store.Operation) {
+		t.Helper()
+		if !c.operation(ctx) {
+			t.Fatalf("worker did not process %s", op.Type)
+		}
+		if done, err := db.Operation(ctx, op.ID); err != nil || done.Status != "succeeded" {
+			t.Fatalf("%s did not succeed: %+v, %v", op.Type, done, err)
+		}
+	}
+	create, err := db.Create(ctx, w, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete(create)
+	sshVolume := engine.sshVolume
+	if sshVolume == "" || len(engine.projects) != 1 {
+		t.Fatalf("Create did not initialize both volumes: projects=%v ssh=%q", engine.projects, sshVolume)
+	}
+	engine.projects[0] = "original project"
+
+	if op := runOperation(t, c, w.ID, "reset", false); op.Status != "succeeded" {
+		t.Fatalf("Reset failed: %+v", op)
+	}
+	current, err := db.Workspace(ctx, w.ID)
+	if err != nil || current.ProjectVolumeRevision == 0 || len(engine.projects) != 1 ||
+		engine.projects[current.ProjectVolumeRevision] != "fresh project" || engine.sshVolume != sshVolume {
+		t.Fatalf("Reset did not replace only the project volume: revision=%d projects=%v ssh=%q err=%v",
+			current.ProjectVolumeRevision, engine.projects, engine.sshVolume, err)
+	}
+	engine.projects[current.ProjectVolumeRevision] = "retained project"
+	if op := runOperation(t, c, w.ID, "delete", false); op.Status != "succeeded" {
+		t.Fatalf("Delete failed: %+v", op)
+	}
+	rows, err := db.HostRetainedVolumes(ctx, create.HostID)
+	if err != nil || len(rows) != 1 || rows[0].WorkspaceID != w.ID || rows[0].ReservedDiskBytes != w.Disk ||
+		len(engine.projects) != 1 || engine.projects[current.ProjectVolumeRevision] != "retained project" || engine.sshVolume != sshVolume {
+		t.Fatalf("Delete did not retain both volumes and their reservation: rows=%+v projects=%v ssh=%q err=%v",
+			rows, engine.projects, engine.sshVolume, err)
+	}
+	host, err := db.Host(ctx, create.HostID)
+	if err != nil || host.Reserved.Disk != w.Disk {
+		t.Fatalf("Delete did not retain the Host disk reservation: reserved=%d err=%v", host.Reserved.Disk, err)
+	}
+
+	purge, err := db.EnqueueRetainedVolumePurge(ctx, create.HostID, w.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete(purge)
+	rows, err = db.HostRetainedVolumes(ctx, create.HostID)
+	if err != nil || len(rows) != 0 || len(engine.projects) != 0 || engine.sshVolume != "" {
+		t.Fatalf("cleanup did not remove both volumes and the inventory entry: rows=%+v projects=%v ssh=%q err=%v",
+			rows, engine.projects, engine.sshVolume, err)
+	}
+	host, err = db.Host(ctx, create.HostID)
+	if err != nil || host.Reserved.Disk != 0 {
+		t.Fatalf("cleanup did not release the Host disk reservation: reserved=%d err=%v", host.Reserved.Disk, err)
 	}
 }
 

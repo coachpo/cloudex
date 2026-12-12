@@ -419,17 +419,20 @@ async page => {
     }
     access.known_hosts = "fixture ssh-ed25519 updated";
     access.ssh_config = "Host fresh-fixture";
+    data["/workspaces/fixture"] = { ...workspace, generation: 2 };
     await page.getByText(access.known_hosts, { exact: true }).waitFor();
     await page.getByText(access.ssh_config, { exact: true }).waitFor();
     for (const { status } of sshCopy) {
       check((await status.textContent()).trim() === "", "Updated SSH entries still displayed the previous copy result");
     }
     failAccess = true;
+    data["/workspaces/fixture"] = { ...workspace, generation: 3 };
     const refreshErrors = page.getByRole("alert").filter({ hasText: "Access refresh fixture failure" });
-    await refreshErrors.first().waitFor();
+    await refreshErrors.first().waitFor({ timeout: 5_000 });
     check(await refreshErrors.count() === 1, "A failed Access refresh displayed duplicate alerts");
     failAccess = false;
     await refreshErrors.first().waitFor({ state: "hidden" });
+    data["/workspaces/fixture"] = workspace;
 
     for (const [path, labels] of [
       ["/workspaces/fixture/logs", ["Container logs"]],

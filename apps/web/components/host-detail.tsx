@@ -13,7 +13,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
 import { Field, FieldError, FieldGroup, FieldLabel } from "./ui/field";
-import { api, byteSize, canPlaceOnHost, change, GiB, hostImageReady, hostListQuery, hostPath, hostQuery, hostReady, hostResourceFields, hostWorkspacePath, isNotFound, mutationOutcomeUnknown, saveSetting, settingsQuery, stamp, wsPath,
+import { api, byteSize, canPlaceOnHost, change, GiB, hostImageState, hostListQuery, hostPath, hostQuery, hostReady, hostResourceFields, hostWorkspacePath, isNotFound, mutationOutcomeUnknown, saveSetting, settingsQuery, stamp, wsPath,
   type Host, type HostScheduling, type HostContainer, type Image } from "@/lib/api";
 
 export function HostDetail({ id }: { id: string }) {
@@ -172,7 +172,7 @@ export function HostDetail({ id }: { id: string }) {
               : [t("agentVersion"), info.agent_version || null],
             [t("runningContainers"), info.engine ? t("runningContainerCount", { running: info.running_containers.toLocaleString(locale), total: info.total_containers.toLocaleString(locale) }) : null],
             [t("defaultWorkspaceImage"), image ? <><code>{image}</code>
-              <span className="mt-1 block"><Status state={hostImageReady(info, image) ? "ready" : ""} label={hostImageReady(info, image) ? t("state.ready") : t("workspaceImageNotReady")}/></span></> : null],
+              <span className="mt-1 block"><Status state={hostImageState(info, image)}/></span></> : null],
           ]}/>
         </section>
         <OperationLimit key={info.id} info={info} observedAt={host.dataUpdatedAt} unavailable={host.isError}/>

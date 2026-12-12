@@ -77,8 +77,8 @@ func TestConfigureAgentReplacesImagesOnNextHeartbeat(t *testing.T) {
 		assertNext(4, images)
 		configure(5, nil)
 		assertNext(5, images)
-		configure(6, []string{"workspace:unreachable", "workspace:new"})
-		assertNext(6, []ImageStatus{{Image: "workspace:unreachable"}, {Image: "workspace:new", Ready: true}})
+		configure(6, []string{"workspace:missing", "workspace:unreachable", "workspace:new"})
+		assertNext(6, []ImageStatus{{Image: "workspace:missing"}, {Image: "workspace:unreachable", ProbeFailed: true}, {Image: "workspace:new", Ready: true}})
 		configure(7, []string{})
 		assertNext(7, nil)
 	})
@@ -92,7 +92,7 @@ func TestHeartbeatStillReportsReadyImagesWhenOtherProbesTimeOut(t *testing.T) {
 			for i := range 16 {
 				image := fmt.Sprintf("workspace:%02d", i)
 				images = append(images, image)
-				want = append(want, ImageStatus{Image: image, Ready: i >= 8})
+				want = append(want, ImageStatus{Image: image, Ready: i >= 8, ProbeFailed: i < 8})
 			}
 			a := executor{
 				Agent: Agent{

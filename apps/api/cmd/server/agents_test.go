@@ -356,7 +356,7 @@ func TestAgentHeartbeatConfigure(t *testing.T) {
 	}
 	configuredImages := []string{currentImage, oldImage}
 	beforeImages := []store.ImageStatus{{Image: "workspace:obsolete", Ready: true}}
-	afterImages := []store.ImageStatus{{Image: currentImage, Ready: true}, {Image: oldImage, Ready: false}}
+	afterImages := []store.ImageStatus{{Image: currentImage, Ready: true}, {Image: oldImage, ProbeFailed: true}}
 	// Drive the v1 wire protocol a frame at a time so a second heartbeat can
 	// be sent before the first configuration exchange receives its result.
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
@@ -389,7 +389,7 @@ func TestAgentHeartbeatConfigure(t *testing.T) {
 		t.Fatalf("Host before configuration: %+v, %v", before, err)
 	}
 	inventory.MaxConcurrent = target
-	inventory.Images = []agentlink.ImageStatus{{Image: oldImage}, {Image: currentImage, Ready: true}}
+	inventory.Images = []agentlink.ImageStatus{{Image: oldImage, ProbeFailed: true}, {Image: currentImage, Ready: true}}
 	sendAgentTestFrame(t, control, "heartbeat", inventory)
 	// The test's deadline precedes the server-side configure deadline. A
 	// synchronous configure call would still be waiting for the result.
@@ -401,6 +401,9 @@ func TestAgentHeartbeatConfigure(t *testing.T) {
 			t.Fatal(err)
 		}
 		if host.MaxOperations == target && slices.Equal(host.Images, afterImages) {
+			if host.Status != "online" {
+				t.Fatalf("image probe failure left Host %s", host.Status)
+			}
 			break
 		}
 		select {

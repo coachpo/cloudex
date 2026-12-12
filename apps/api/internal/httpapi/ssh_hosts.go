@@ -41,7 +41,7 @@ func (s *Server) probeSSHHost(w http.ResponseWriter, r *http.Request) {
 	}
 	key, err := hostssh.Probe(r.Context(), in.Address)
 	if err != nil {
-		problem(w, r, http.StatusBadGateway, "SSH_PROBE_FAILED", "Could not read the SSH host key. Check the address and SSH service.")
+		problem(w, r, http.StatusBadGateway, "SSH_PROBE_FAILED", "Could not read the SSH host public key. Check the address and ensure the SSH service offers a supported public key, not only a certificate.")
 		return
 	}
 	reply(w, r, http.StatusOK, map[string]string{"host_key": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), "fingerprint": ssh.FingerprintSHA256(key)})
@@ -71,8 +71,8 @@ func (s *Server) saveSSHHost(w http.ResponseWriter, r *http.Request) {
 		bad(w, r, "Enter the SSH host, port and username.")
 		return
 	}
-	key, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(cfg.HostKey))
-	if err != nil || len(rest) != 0 {
+	key, err := hostssh.ParseHostPublicKey(cfg.HostKey)
+	if err != nil {
 		bad(w, r, "Confirm the SSH host public key.")
 		return
 	}

@@ -6,7 +6,7 @@ async page => {
   const path = "/workspaces/fixture";
   const timestamp = "2026-12-10T00:00:00Z";
   const workspace = {
-    id: "fixture", name: "Fixture Workspace", image: "workspace:saved", branch: "main", cpu_milli: 500, memory_mb: 512,
+    id: "fixture", name: "Fixture Workspace", image: "workspace:saved", branch: "main", repo_url: "", cpu_milli: 500, memory_mb: 512, disk_bytes: 0,
     assigned_host_id: "host", desired_state: "running", observed_state: "running", paused: false, generation: 1, error: "", updated_at: timestamp,
   };
   const host = { id: "host", name: "Fixture Host", status: "online", reachable: true, healthy: true, scheduling_state: "enabled" };
@@ -27,6 +27,7 @@ async page => {
   let next;
   let accessState;
   let accessError;
+  let accessReads = 0;
   let malformedRebuild;
   let deleted = false;
   let deleteBody;
@@ -75,7 +76,12 @@ async page => {
     if (endpoint === "/grants") return data({ grants: [] });
     if (endpoint === path + "/grant-binding") return data({ workspace_id: workspace.id, grant_id: "", binding_revision: 0, readiness: "unbound" });
     if (endpoint === path + "/repository-credential") return data({ configured: false, username: "" });
+    if (endpoint === path + "/inspect") return data({ id: "fixture-container", name: "Fixture Workspace", image: workspace.image,
+      image_id: "fixture-image", image_digests: [], state: workspace.observed_state, pid: 1, exit_code: 0,
+      started_at: timestamp, finished_at: "", mounts: [], networks: [], env_names: [], labels: {} });
+    if (endpoint === path + "/metrics") return data({ cpu_percent: 0, memory_bytes: 0, memory_limit_bytes: 512 * 1024 * 1024 });
     if (endpoint === path + "/access") {
+      accessReads++;
       if (accessError) return route.fulfill({ status: 409, json: { error: { code: "FIXTURE_ACCESS_ERROR", message: accessError } } });
       return data({ has_public_keys: false, host: "127.0.0.1", bind: "127.0.0.1", alias: "fixture", user: "coder",
         project_path: "/workspace/project", ...(accessState ?? { status: workspace.observed_state === "running" ? "ready" : "stopped" }) });
@@ -145,6 +151,66 @@ async page => {
 
     const access = path + "/access";
     await page.goto(origin + access);
+    const sshReady = page.getByText("Gateway ready", { exact: true });
+    const waitForAccess = (timeout = 5_000) => page.waitForRequest(request => request.url() === api + access && request.method() === "GET", { timeout });
+    await sshReady.waitFor();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
+    try {
+      const readyReads = accessReads;
+      await page.clock.runFor(28_000);
+      if (accessReads !== readyReads) throw new Error("Ready Access polled before its 30-second interval");
+      accessState = { status: "ready", alias: "refreshed-fixture" };
+      await Promise.all([waitForAccess(), page.clock.runFor(3_000)]);
+    } finally {
+      await page.clock.resume();
+    }
+    await page.getByText("refreshed-fixture", { exact: true }).waitFor({ timeout: 5_000 });
+
+    Object.assign(host, { connection_type: "ssh", status: "degraded", healthy: false });
+    accessState = { status: "ready", alias: "still-connected-fixture" };
+    await page.clock.fastForward(5_000);
+    await page.getByText("still-connected-fixture", { exact: true }).waitFor({ timeout: 5_000 });
+    Object.assign(host, { status: "offline", reachable: false });
+    accessState = { status: "unavailable", message: sshFailure };
+    await page.clock.fastForward(5_000);
+    await page.getByText("Unavailable", { exact: true }).waitFor({ timeout: 5_000 });
+    Object.assign(host, { status: "online", reachable: true, healthy: true });
+    accessState = undefined;
+    await page.clock.fastForward(5_000);
+    await sshReady.waitFor({ timeout: 5_000 });
+
+    // Keep the cache younger than the shared 1.5-second stale time across both client navigations.
+    const whenReady = await page.evaluate(() => Date.now());
+    await page.clock.setFixedTime(whenReady);
+    try {
+      const views = page.getByRole("navigation", { name: "Workspace views" });
+      await views.getByRole("link", { name: "Overview" }).click();
+      await page.waitForURL(origin + path);
+      await page.getByRole("heading", { name: "Container inspector" }).waitFor();
+      accessState = { status: "ready", alias: "reentered-fixture" };
+      await Promise.all([waitForAccess(), views.getByRole("link", { name: "Access" }).click()]);
+      await page.getByText("reentered-fixture", { exact: true }).waitFor({ timeout: 5_000 });
+    } finally {
+      await page.clock.setSystemTime(whenReady);
+    }
+
+    history.unshift(operation("external-rebuild", "rebuild", "queued"));
+    accessState = { status: "applying" };
+    await page.getByText("Applying", { exact: true }).waitFor({ timeout: 5_000 });
+    history[0] = { ...history[0], status: "cancelled", finished_at: timestamp };
+    accessState = undefined;
+    await waitForAccess(2_750);
+    await sshReady.waitFor({ timeout: 5_000 });
+
+    accessError = "Fixture Access recheck failed.";
+    const recheckFailure = alert(accessError);
+    workspace.generation++;
+    await recheckFailure.waitFor({ timeout: 5_000 });
+    accessError = undefined;
+    await page.clock.fastForward(3_500);
+    await recheckFailure.waitFor({ state: "hidden", timeout: 5_000 });
+    workspace.generation--;
+
     malformedRebuild = true;
     await submit("Rebuild");
     const invalidReceipt = alert("The control plane did not return a response.");

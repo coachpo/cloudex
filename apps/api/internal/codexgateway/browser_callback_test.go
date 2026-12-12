@@ -12,6 +12,32 @@ import (
 	"github.com/coachpo/cloudex/apps/api/internal/store"
 )
 
+func TestChatGPTBrowserReauthorizationHintsVerifiedEmail(t *testing.T) {
+	_, service := testGrantGateway(t, "")
+	service.redirect = "http://127.0.0.1:1457/auth/callback"
+	for registration, email := range map[string]string{"no-email": "", "has-email": "same+hint@example.invalid"} {
+		grant := persistTestGrant(t, service, codexupstream.ChannelChatGPT, codexupstream.Grant{
+			ClientID: "issued-registration-" + registration, Subject: "account", Resource: codexupstream.ChatGPTResource,
+			Email: email, IDToken: "synthetic-token",
+		})
+		start, err := service.BeginAuthorization(t.Context(), "owner", codexupstream.ChannelChatGPT, grant.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authorize, err := url.Parse(start.AuthorizationURL)
+		if err != nil {
+			t.Fatal("invalid fixture authorization URL")
+		}
+		query := authorize.Query()
+		if query.Has("login_hint") != (email != "") || query.Get("login_hint") != email {
+			t.Fatalf("login_hint did not match the saved email (email present: %t)", email != "")
+		}
+		if query.Get("client_id") != grant.ClientID || query.Get("prompt") != "consent" || query.Has("id_token_hint") {
+			t.Fatal("reauthorization must reuse the registration and request consent without exposing the stored ID token")
+		}
+	}
+}
+
 func TestManualCallbackExpiresBeforeExchange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, service := testGrantGateway(t, "")

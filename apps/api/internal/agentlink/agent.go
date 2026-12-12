@@ -147,7 +147,7 @@ func (a *executor) heartbeatInventory(ctx context.Context) Inventory {
 	for i, image := range images {
 		checks.Go(func() {
 			ready, err := a.HasImage(ctx, image)
-			statuses[i] = ImageStatus{Image: image, Ready: err == nil && ready}
+			statuses[i] = ImageStatus{Image: image, Ready: err == nil && ready, ProbeFailed: err != nil}
 		})
 	}
 	checks.Wait()

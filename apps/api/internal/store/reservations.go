@@ -38,21 +38,25 @@ func workspaceResources(w Workspace) Resources {
 	return Resources{CPU: w.CPU, Memory: w.Memory * 1024 * 1024, Disk: w.Disk}
 }
 
-func placementAllowed(ctx context.Context, tx *sql.Tx, h Host, image string) error {
+func placementAllowed(h Host, image string) error {
 	if err := hostAcceptsPlacement(h.Scheduling); err != nil {
 		return err
 	}
 	if h.Status != "online" {
 		return ErrHostOffline
 	}
-	var ready bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM host_images WHERE host_id=? AND image=? AND ready=1)`, h.ID, image).Scan(&ready); err != nil {
-		return err
+	for _, status := range h.Images {
+		if status.Image == image {
+			if status.ProbeFailed {
+				return ErrHostImageProbe
+			}
+			if status.Ready {
+				return nil
+			}
+			break
+		}
 	}
-	if !ready {
-		return ErrHostIncompatible
-	}
-	return nil
+	return ErrHostIncompatible
 }
 
 func hostAcceptsPlacement(state string) error {
@@ -77,7 +81,7 @@ func reserveHost(ctx context.Context, tx *sql.Tx, w Workspace, checkPlacement bo
 		return err
 	}
 	if checkPlacement {
-		if err := placementAllowed(ctx, tx, h, w.Image); err != nil {
+		if err := placementAllowed(h, w.Image); err != nil {
 			return err
 		}
 		query += ` AND ?<=max(cpu_allocatable-cpu_reserved,0)

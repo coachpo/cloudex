@@ -105,7 +105,7 @@ export type Host = {
   scheduling_state: HostScheduling; scheduling_version: number;
   connection_type: "agent" | "ssh"; ssh_address?: string; ssh_user?: string; ssh_host_key?: string; connection_error?: string;
   agent_version: string; engine: string; os: string; arch: string; healthy: boolean;
-  images: { image: string; ready: boolean }[]; max_operations: number; max_operations_target: number; reachable: boolean;
+  images: { image: string; ready: boolean; probe_failed?: boolean }[]; max_operations: number; max_operations_target: number; reachable: boolean;
   running_containers: number; total_containers: number;
   allocatable: HostResources; reserved: HostResources; available: HostResources;
 };
@@ -195,12 +195,16 @@ export const hostQuery = (id: string) => ({
   queryFn: ({ signal }: { signal: AbortSignal }) => api<Host>(hostPath(id), { signal }),
   refetchInterval: 5000,
 });
-export const hostImageReady = (h: Host, image: string) => h.images.some(status => status.image === image && status.ready);
+export function hostImageState(h: Host, image: string) {
+  const result = h.images.find(status => status.image === image);
+  if (result?.probe_failed) return "image_check_failed";
+  return result?.ready ? "ready" : "image_unavailable";
+}
 export function hostPlacementIssue(h: Host, image: string) {
   if (h.scheduling_state !== "enabled") return h.scheduling_state;
   if (h.status !== "online") return h.status;
-  if (!hostImageReady(h, image)) return "image_unavailable";
-  return "";
+  const state = hostImageState(h, image);
+  return state === "ready" ? "" : state;
 }
 export const canPlaceOnHost = (h: Host, image: string) => !hostPlacementIssue(h, image);
 // A connected host whose Docker engine is unusable cannot serve live views or start work, like an offline one.

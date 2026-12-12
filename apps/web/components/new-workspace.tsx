@@ -43,7 +43,7 @@ export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
     mutationFn: ({body,key}: {body: unknown; key: string}) => submitWorkspaceOperation("/workspaces","POST",body,key),
     onSettled: (_data, error) => {
       client.invalidateQueries({queryKey:hostListQuery.queryKey});
-      if (error instanceof APIError && error.code === "HOST_INCOMPATIBLE") {
+      if (error instanceof APIError && (error.code === "HOST_INCOMPATIBLE" || error.code === "HOST_IMAGE_CHECK_FAILED")) {
         client.invalidateQueries({queryKey:templatesQuery.queryKey});
       }
     },

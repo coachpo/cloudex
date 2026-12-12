@@ -4,7 +4,7 @@ import { useT } from "@/components/i18n-provider";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
-import { accountMutationKey, APIError, api, change, hostImageReady, hostListQuery, hostPath, replaceSession, saveSetting, sessionQuery,
+import { accountMutationKey, APIError, api, change, hostImageState, hostListQuery, hostPath, replaceSession, saveSetting, sessionQuery,
   settingsQuery, templatesQuery, workspaceImageDraft, publicKeyLines, type Session, type Settings } from "@/lib/api";
 import { hostName } from "@/lib/i18n";
 import { Loading, Notice, PageHeader, Status } from "@/components/shared";
@@ -149,7 +149,7 @@ function WorkspaceImageSettings({ image, observedAt, unavailable }: SettingsObse
       <thead><tr><th scope="col">{t("host")}</th><th scope="col">{t("workspaceImageReadiness")}</th></tr></thead>
       <tbody>{hosts.data.map(host => <tr key={host.id}>
         <td><Link className="entry-link" href={hostPath(host.id)}>{hostName(t, host)}</Link></td>
-        <td><Status state={hostImageReady(host, image) ? "ready" : ""} label={t(hostImageReady(host, image) ? "state.ready" : "workspaceImageNotReady")}/></td>
+        <td><Status state={hostImageState(host, image)}/></td>
       </tr>)}</tbody>
     </table></div>}
   </div>;
@@ -169,6 +169,7 @@ function AccessSettings({ settings, observedAt, unavailable }: SettingsObservati
   const write = useMutation({
     mutationFn: async (submitted: Partial<AccessAddresses>) => {
       const acknowledged = await saveSetting(client, settingsKey, () => change("/settings/access", "PATCH", submitted));
+      if (submitted.ssh_host !== undefined) await client.invalidateQueries({ queryKey: ["access"] });
       return { acknowledged, submitted };
     },
     onSuccess: ({ acknowledged }) => { if (acknowledged) setDraft(undefined); },

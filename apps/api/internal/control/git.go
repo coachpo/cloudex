@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/coachpo/cloudex/apps/api/internal/runtime"
 	"github.com/coachpo/cloudex/apps/api/internal/store"
 )
+
+var ErrGitSnapshot = errors.New("Git snapshot unavailable")
 
 func Git(ctx context.Context, engine runtime.Engine, id string) (*store.Git, error) {
 	var out capped
@@ -16,11 +19,18 @@ func Git(ctx context.Context, engine runtime.Engine, id string) (*store.Git, err
 		return nil, e
 	}
 	if code != 0 {
-		return nil, errors.New("Git snapshot unavailable")
+		return nil, ErrGitSnapshot
 	}
-	var g store.Git
-	if e = json.Unmarshal(out.Bytes(), &g); e != nil {
-		return nil, e
+	// An omitted field is not a clean snapshot; empty status and patch are valid.
+	var snapshot struct {
+		Head      *string `json:"head"`
+		Status    *string `json:"status"`
+		Patch     *string `json:"patch"`
+		Truncated *bool   `json:"truncated"`
 	}
-	return &g, nil
+	if err := json.Unmarshal(out.Bytes(), &snapshot); err != nil || snapshot.Head == nil || strings.TrimSpace(*snapshot.Head) == "" ||
+		snapshot.Status == nil || snapshot.Patch == nil || snapshot.Truncated == nil {
+		return nil, ErrGitSnapshot
+	}
+	return &store.Git{Head: *snapshot.Head, Status: *snapshot.Status, Patch: *snapshot.Patch, Truncated: *snapshot.Truncated}, nil
 }
