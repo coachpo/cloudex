@@ -68,35 +68,43 @@ CLOUDEX_TEST_SSH_HOST=1 go test -count=1 -v ./internal/httpapi -run '^TestSSHHos
 
 ## 当前验收记录
 
-以下结果来自未提交的工作区，所列基线不是已通过验收的提交。
+### 隔离浏览器
 
-2026-12-12，基于 `b85fd4013342a03e63373725bd0b97fae2b60fd6` 的未提交工作区，在 Chromium 158.0.8127.18 和本地 Next.js 生产构建上通过 `lifecycle-feedback.browser.js` 和 `console.browser.js`。使用模拟 API 验证 SSH 就绪后前 28 秒不轮询、跨过 30 秒周期后刷新；Host 降级后离线、快速返回 Access、排队、取消和换代均提前触发核验，临时失败后恢复快速刷新。未实测容器日志量。
+2026-12-12，以下六项最近通过提交均为 `5e6fb7bebc7e79edd849d7b61fc8aec10eaa9b6a`。macOS arm64，Node 24.21.0，`make build` 退出 0。按 [Web 镜像](../docker/Dockerfile.web) 布置静态资源，从 `apps/web` 运行 `HOSTNAME=127.0.0.1 PORT=59479 node .next/standalone/server.js` 启动 Next.js 16.4.6。在 Playwright 1.65.0、Chromium 158.0.8127.18 中分别用独立页面执行以下 `apps/web/tests/*.browser.js` 的 `async page => …`。隔离模拟 API，6/6 通过，进程退出 0；未访问真实 Host、登录服务或系统剪贴板。
 
-2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在 Chromium 158.0.8127.18 和本地 Next.js 生产构建上通过 `console.browser.js`、`operations-summary.browser.js`、`retained-volumes.browser.js` 和 `host-removal.browser.js`。设置请求保留交错写入的另一字段；在途计数独立于最近列表，请求错误显示未知，恢复后归零；保留卷空清单不刷新页面也能显示后来产生的记录。
+- `lifecycle-feedback`：SSH 就绪后前 28 秒不轮询，跨过 30 秒周期后刷新；Host 降级、离线、快速重入 Access、排队、取消、换代及短暂故障均提前核验。连续两次 Enter 都发出接入 GET 并保留 Retry 焦点。未测容器日志量。
+  - 同一夹具还验证：重复 Start 只提交一次，焦点依次在 Stop、Stop、Start、Stop；缺镜像时保留 Running 和失败原因，成功 Rebuild 清旧提示。删除回执丢失和 `404` 先到均不恢复旧数据，未知 ID 与历史读取失败可区分。
+- `operations-summary`：在途计数独立于最近列表，错误显示未知，恢复后从 2 归零，仍展示 5 条最近活动。
+- `host-removal`：回执丢失后重新确认，不重复 DELETE；移除 Host 后不再提供该调度目标。
+- `retained-volumes`：空清单能收到新记录；丢失回执重用同一键，已知失败或取消再提交换键，覆盖取消竞态、焦点和 320px 宽度。
+- `grants`：首次保存 `500` 后不重复登录，内存剪贴板验证复制与拒绝反馈；Access 打开时不探测，手动检查两次，依次显示 TLS 排查提示和鉴权成功。授权链接回到同一 Workspace。
+- `theme-menu`：仅以模拟 `auth/setup` 读取验证 Tab、Shift+Tab 与 Escape 的关闭及焦点。不是 U8 的完整后端和配色验收。
+
+`console.browser.js` 在同一构建的独立执行中通过夹具断言，但撤销路由后仍有 5 个同源 GET 被隔离检查拦截，进程退出 2，不登记通过提交。复验需在夹具退出时覆盖设置完成后工作区列表的后台读取。
+
+### 未提交工作区的其他证据
+
+以下基线不是通过提交；真实 Docker、SSH 和原生剪贴板结果不能由上述模拟场景替代。
+
+2026-12-12，基于 `b85fd4013342a03e63373725bd0b97fae2b60fd6` 的未提交工作区，在 Chromium 158.0.8127.18 和本地 Next.js 生产构建上通过 `console.browser.js`。
+
+2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在 Chromium 158.0.8127.18 和本地 Next.js 生产构建上通过 `console.browser.js`，设置请求保留交错写入的另一字段。
 
 2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在 Chromium 157.0.8103.15 和本地 Next.js 生产构建上通过 `console.browser.js`、`lifecycle-feedback.browser.js`、`retained-volumes.browser.js`。模拟回执断开与不完整的 `202` 时，创建与 Rebuild 重试保持各自的原幂等键；创建只在收到有效回执后跳转。模拟另一标签页更新设置时，本页保留未保存的 Agent 地址，并提交最新的 SSH 主机名。
 
-2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在 Chromium 158.0.8127.18 和本地 Next.js 生产构建上通过 `lifecycle-feedback.browser.js` 的重复点击与焦点场景。修复前，`202` 之后、操作列表刷新之前的第二次点击会再次提交 Start；Start 或 Stop 完成后焦点落到 `body`。修复后只提交一次，焦点依次落在 Stop、对话框关闭后的 Stop、Start 和再次替换后的 Stop。
-
-2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在 Chromium 158.0.8127.18 和本地 Next.js 生产构建上通过 `lifecycle-feedback.browser.js` 的删除场景，以及 `console.browser.js`、`host-removal.browser.js`、`retained-volumes.browser.js` 和 `grants.browser.js`。修复前，Workspace 读取先返回 `404` 时页面停在旧数据上不跳转；回执失效后删除完成也不显示 Workspace deleted.。修复后两种顺序均离开旧视图，之后的读取失败也不恢复旧记录；未知 ID 显示 Page not found，历史读取失败时显示错误和 Retry。浏览器使用模拟 API。
-
-2026-12-11，基于 `cbdabfbf035272ff42273b8aa5f18a2af1ca0bb4` 的未提交工作区，在 Chromium 157.0.8103.15 和本地 Next.js 生产构建上通过 `lifecycle-feedback.browser.js`。同因 `200 → 409 → 200` 往返中，连续按 Enter 都发出接入 GET，两次响应后焦点均留在 Retry。既有 Start/Stop 去重与重载用例仍通过。
-
-2026-12-11，基于 `60a876ee1a297e8628b61dcaec0c8903901487cf` 的未提交工作区，在 Chromium 157.0.8103.15 和本地 Next.js 生产构建上通过 `console.browser.js` 和 `grants.browser.js`。终端首次活动查询返回 `409` 时未拨号，Retry 查询返回 `200` 后建立一条可交互连接，后续查询错误不打断已有连接。Codex 授权首次保存返回 `500` 后，同一尝试保留已核对的身份，第二次保存成功，无需再次登录。
+2026-12-11，基于 `60a876ee1a297e8628b61dcaec0c8903901487cf` 的未提交工作区，在 Chromium 157.0.8103.15 和本地 Next.js 生产构建上通过 `console.browser.js`。终端首次活动查询返回 `409` 时未拨号，Retry 查询返回 `200` 后建立一条可交互连接，后续查询错误不打断已有连接。
 
 2026-12-11，基于 `cb632de045ee21d4d0b45b78f25f8cea99d32f69` 的未提交工作区，在本地 Next.js 和 Chromium 153.0.8010.12 的 320px、1100px 视口通过 Start / Stop、Rebuild / Reset 的生命周期反馈用例及 Access 的 Start 同因去重用例。两种轮询顺序均只显示一份相同原因；两处 Retry 在暂停轮询时均发出接入 GET。浏览器使用模拟 API；控制面的 Start / Stop 失败与重新核验另由 `internal/control` 的针对性 Go 测试验证，未运行真实 Docker 故障拓扑。
 
-2026-12-10，基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的未提交工作区，在 Chromium 158.0.8127.108 和本地 Next.js 通过生命周期反馈夹具。修复前，Settings 收到 `202` 且轮询读到同一 Reset 失败后，缺镜像提示未出现。修复后，原页报告缺镜像原因，Workspace 仍显示 `Running`。同页页首发起成功的 Rebuild 后清除旧提示，Access 页页首仍分别展示 Rebuild 的立即拒绝和异步失败。
-
 2026-12-10，在基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的未提交工作区，Chromium 158.0.8127.108 经本地控制面和 SSH 直连访问独立 Docker 29.5.2 的真实 PTY。分别向浏览器注入未派发的 Rebuild、SSH Host 盘点降级及操作已取消的响应。同一 WebSocket 在三个阶段均收发，同一 Shell 的变量在取消后仍能读回。`TestDockerWorkspaceLifecycle` 在写入 `rebuilding` 后重启 worker，Rebuild 和 Reset 均因缺镜像记录失败，同时保留原 Docker ID 和工作树，并重新开放终端。
 
-基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的未提交工作区，在 Chromium 158.0.8127.108、本地控制面和独立 Docker 29.5.2 上通过 SSH 直连验证终端与保留卷清理。只将浏览器收到的 Host GET 改为 `degraded` 后，原 WebSocket 仍打开，同一个 Shell 保留变量并按新命令输出结果。删除测试 Workspace 保留两卷后，Host 详情确认清理，清单记录移除，控制面报告可用磁盘从 0 恢复至 4096 字节。同版浏览器也通过了保留卷清理的回执丢失夹具。
+基于 `f6030a5df945492adb88d19056a045e28fe839e8` 的未提交工作区，在 Chromium 158.0.8127.108、本地控制面和独立 Docker 29.5.2 上通过 SSH 直连验证终端与保留卷清理。只将浏览器收到的 Host GET 改为 `degraded` 后，原 WebSocket 仍打开，同一个 Shell 保留变量并按新命令输出结果。删除测试 Workspace 保留两卷后，Host 详情确认清理，清单记录移除，控制面报告可用磁盘从 0 恢复至 4096 字节。
 
-同一基线的工作区在 Chromium 158.0.8127.108 通过取消清理的派发竞态和回执丢失夹具。独立 Docker 29.5.2 上，`TestDockerHostRemovalPreservesVolumes` 让测试 Host 的租约失效后排队并取消清理。恢复 Host 租约后两个 Docker 卷及 1024 字节预留均仍存在，移除 Host 返回 `204`。`TestRetainedVolumePurgeAPI` 另确认派发和重新排队后取消均返回 `409`。
+同一基线的工作区在独立 Docker 29.5.2 上，`TestDockerHostRemovalPreservesVolumes` 让测试 Host 的租约失效后排队并取消清理。恢复 Host 租约后两个 Docker 卷及 1024 字节预留均仍存在，移除 Host 返回 `204`。`TestRetainedVolumePurgeAPI` 另确认派发和重新排队后取消均返回 `409`。
 
 Chromium 158.0.8127.108 和本地 Next.js 在同一工作区通过终端浏览器夹具。模拟 Host 和 WebSocket 验证了单连接收发、重连按钮的键盘行为、实际断开、换代重连、派发后的重新排队及 Host 禁用。暂挂实际 xterm 脚本的回归确认，脚本在降级期间完成加载时不发起 WebSocket 请求，Host 恢复就绪后只打开一次。
 
-同一工作区在 Chromium 158.0.8127.108 和本地 Next.js 通过 `grants.browser.js`。Access 页只发出两次手动网关检查，先显示 TLS 排查提示，再确认鉴权成功。授权链接打开同一个 Workspace 的绑定设置。独立 Colima Docker 29.5.2 上，`TestDockerWorkspaceGatewayCheck` 使用正式工作镜像和受控 HTTPS 网关验证了真实容器请求、证书失败、路由重定向和鉴权拒绝。
+同一工作区在独立 Colima Docker 29.5.2 上，`TestDockerWorkspaceGatewayCheck` 使用正式工作镜像和受控 HTTPS 网关验证了真实容器请求、证书失败、路由重定向和鉴权拒绝。
 
 U10 在基于 `c6457666143b04b35254367bb6bf512ce4de29b8` 的未提交工作区通过浏览器夹具验收。Chromium 153 和本地 Next.js 使用模拟设置 API 核对键盘顺序、草稿保留、原文保存和清空重载。桌面两栏各 459px，320px 视口两栏上下排列且无水平溢出。完整控制面和 Docker 拓扑本轮未运行。
 
