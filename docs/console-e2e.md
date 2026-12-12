@@ -57,16 +57,75 @@ CLOUDEX_TEST_SSH_HOST=1 go test -count=1 -v ./internal/httpapi -run '^TestSSHHos
 
 ## 模拟故障与恢复
 
-在本地控制台页面运行以下 Playwright 用例，用模拟 API 注入故障。
+按[隔离浏览器夹具](../apps/web/CONTRIBUTING.md#隔离浏览器夹具)运行以下 Playwright 用例，用模拟 API 注入故障。
 
 - [生命周期操作的失败反馈、重试、重复点击、焦点、删除和就绪后的 SSH 接入复查](../apps/web/tests/lifecycle-feedback.browser.js)
 - [创建回执、两个标签页编辑设置与终端连接](../apps/web/tests/console.browser.js)。对 Codex 配置和全局指令分别验证只修改其中一项的提交。写入请求只带用户修改的字段；在提交时交错保存其他字段也不会被覆盖。
 - [在途操作总数](../apps/web/tests/operations-summary.browser.js)
+- [创建时显式绑定、拒绝与断开后的回执重试](../apps/web/tests/workspace-grant.browser.js)
+- [取消回执错配、丢失和删除后的只读历史](../apps/web/tests/workspace-operations.browser.js)
+- [换代时的 Git、容器详情、实时指标和失败恢复](../apps/web/tests/workspace-observations.browser.js)
 - [Host 删除回执丢失](../apps/web/tests/host-removal.browser.js)
-- [空保留卷清单刷新、清理与取消清理](../apps/web/tests/retained-volumes.browser.js)
+- [空保留卷清单刷新、同名记录核对、清理与取消清理](../apps/web/tests/retained-volumes.browser.js)
 - [Codex 授权保存失败与重试、设备码复制、网关接入检查](../apps/web/tests/grants.browser.js)
 
 ## 当前验收记录
+
+### 2026-12-12 离线流程核对
+
+基于 `23cc43859f204a5b650f8c47eb3767369fdd968d` 的未提交工作区。macOS arm64，Go 1.27.4、Node 24.21.0、Next.js 16.4.6、Playwright 1.65.0、Chromium 158.0.8127.18、Python 3.13。SQLite、工作镜像脚本测试数据和 Web 构建各用新建临时目录。Go 使用合成身份、替身运行时或回环测试端点；浏览器只加载本地 Next.js，API、终端和剪贴板均为模拟。
+
+**下表每项均已检查调用链，所列用例本轮离线通过。** 浏览器用例省略 `.browser.js` 后缀。真实 Docker、SSH、Desktop、真实上游和服务器验收未运行；不更新最近通过提交或已评估至。
+
+| 入口 → 处理与可观察结果 | 已有覆盖 | 本轮补充验证 |
+|---|---|---|
+| 登录与设置 → 管理 API、会话和设置存储。初始化登录、账号变更后旧会话失效，分字段保存保留其他编辑。 | `TestAdminSetupAndAccount`、`TestSessionAndOriginBoundaries`、`TestSettingsPatchPreservesConcurrentEdits`、`theme-menu` | `console` 完成初始化后加载列表再撤销模拟路由，没有未接管的后台 GET。 |
+| Hosts → Agent 登记、心跳或 SSH 固定公钥；连接变化保留最后盘点，失联停止放置。 | `TestHostEnrollmentIsBoundSingleUseAndRenewable`、`TestAgentDockerFailureKeepsLastInventory`、`TestPinBeforeSendingPassword` | `TestAgentDiagnosticEndsWithLease` 覆盖禁用、到期和重新登记；`TestSSHHostRegistrationBoundaries` 拒绝非单行普通公钥。 |
+| 新建 → 模板、镜像与容量检查，写入预留、可选仓库凭据、初始授权和操作。 | `TestWorkspacePlacementDistinguishesFailedImageProbe`、`TestReservationsAtomicallyLimitConcurrentPlacement`、`TestRepositoryCredentialsAreWriteOnly`、`TestLifecycleWritesGitCredentialBeforeFirstStart` | `workspace-grant` 覆盖未绑定、拒绝、换授权换键、回执丢失和同键重试。[双渠道进程内核对](codex-gateway-e2e.md#受控执行记录) |
+| Start / Stop / Rebuild / Reset → 派发、核验、结算。未确认时保留代次和预留；已核实的失败可查。 | `TestReplayStartAfterControllerRestart`、`TestFailedStopIsLeftToReconciliation`、`TestRestartedResetDoesNotPurgeTheNewProjectVolume`、`lifecycle-feedback` | `TestRecoverySettlesReacquiredCapacity` 验证干净失败后可重新放置、残留卷仍占用容量；`TestReplacementCannotAdoptAnotherContainerAfterInit`、`TestAgentCandidateCleanupPreservesExactTarget`、`TestCandidateCleanupRequiresExactContainer` 核对结算与清理的 Docker ID。 |
+| Access、Terminal → 核验归属和准入；排队、降级和会话失效分别处理。 | `TestSSHAdmissionRejectsRouteThatChangedAfterDial`、`TestTerminalRejectsSessionRevokedDuringSetup`、`TestInventoryFailurePreservesSessionsAndResyncsOnRecovery`、`console` | `TestTerminalRechecksHostAfterInspection` 在检查期间降级，拒绝新 Shell；健康恢复后可打开。 |
+| Git、Logs、Overview → 当前容器快照、输出和实时样本。 | `TestGitSnapshotFailureClassification`、`TestMetricsDistinguishesUnavailableSamplesFromDockerErrors`、`console` | `workspace-observations` 验证跨代取消、旧值隔离、错误重试、截断和样本失效。 |
+| 操作列表、删除、保留卷和移除 Host → 取消未派发操作、按原 ID 查历史、清卷成功才释放磁盘，移除登记时检查依赖。 | `TestDeletedWorkspaceRemainsAvailableToOperationHistory`、`TestRetainedVolumePurgeAPI`、`TestDeleteHostRejectsDependencies`、`operations-summary`、`host-removal` | `workspace-operations` 拒绝错误取消回执、丢失后读回终态、已删除对象只读；`retained-volumes` 区分同名、同时间、零预留的两条记录。 |
+| 托管授权 → 确认身份、绑定、准备实例凭据、启动配置、流式转发和断开。 | `grants`、`TestGrantDeviceCode`、`TestGrantManualCallbackBothChannels`、`TestGatewayCodexSettingsRequiresActiveCredentialAndReadsCurrentPair`、`TestGatewayUnknownSubmissionSurvivesRestartAndSSEFallback` | [授权、刷新与撤权证据](codex-gateway-e2e.md#受控执行记录) |
+
+Web 使用本地已安装依赖的隔离副本执行 `npm run build`，类型检查通过，`node --test tests/*.test.mjs` 20/20 通过。[隔离运行器](../apps/web/tests/run-fixtures.mjs)分三组执行下列夹具，10/10 通过：
+
+```sh
+node tests/run-fixtures.mjs http://127.0.0.1:64706 workspace-grant workspace-observations workspace-operations retained-volumes
+node tests/run-fixtures.mjs http://127.0.0.1:64707 grants host-removal operations-summary theme-menu
+node tests/run-fixtures.mjs http://127.0.0.1:64705 console lifecycle-feedback
+```
+
+端口为本轮临时 UI 入口，复验使用[本地构建的实际地址](../apps/web/CONTRIBUTING.md#隔离浏览器夹具)。工作镜像和探测脚本分别通过 10 项、1 项 Python 单测。
+
+Go 检查在 `apps/api` 使用本地工具链、`GOPROXY=off`，真实集成开关关闭。以下分组退出码均为 0；`internal/codexconfig` 本身没有测试文件，其校验由 HTTP 设置测试覆盖。双渠道初始绑定和正常续期回归补充断言后，分别再次通过针对性 `-race`。
+
+```sh
+go test -count=1 ./internal/control ./internal/store
+go test -count=1 ./internal/runtime ./internal/agentlink -skip '^Test(DockerExecAttachRejectsPauseBeforeStart|GatewayCredentialHostRoutes)$'
+go test -count=1 ./internal/httpapi -skip '^Test(Docker|SSHHostWorkspaceAccess)'
+go test -count=1 ./internal/hostmanager ./internal/hostssh ./internal/remote ./internal/agentauth ./internal/codexconfig
+go test -count=1 ./internal/hostssh ./internal/httpapi -run '^Test(SSHHostRegistrationBoundaries|PinBeforeSendingPassword|Probe.*)$'
+go test -count=1 ./cmd/host-agent ./internal/agentlink -run '^Test(ServeLinkReplacesConnectionAfterReenrollment|AgentCandidateCleanupPreservesExactTarget)$'
+go test -count=1 ./cmd/server -run '^Test(WorkspaceInitialGrantAndReplay|GrantDeviceCode|GrantManualCallback.*|AgentDockerFailureKeepsLastInventory|AgentHeartbeatConfigure|DeleteHostDisconnectsRegisteredAgent|ConfiguredOriginAllowsCanonicalLoginWithSecureCookie|BrowserOrigin.*|GrantGatewaySettings|LocalGatewayConfiguration|ConfiguredGatewayStillRequiresHTTPS)$'
+go test -count=1 ./cmd/server -run '^Test(ResetAdmin.*|AgentConfigReconcilesWithoutBlockingHeartbeats|AgentImageSetReconcilesIndependentlyOfLimitAndReadiness|AgentShutdown)$'
+go test -race -count=1 ./internal/{control,store,runtime,agentlink,httpapi,codexgateway} ./cmd/server -run '^Test(ReplacementCannotAdoptAnotherContainerAfterInit|RecoverySettlesReacquiredCapacity|FailedCreateSettlesReservation|RebuildAndResetReacquireUsingRecordedImage|AgentDiagnosticEndsWithLease|CandidateCleanupRequiresExactContainer|AgentCandidateCleanupPreservesExactTarget|TerminalRechecksHostAfterInspection|TerminalRechecksLifecycleAdmissionAfterInspect|GatewayNormalRefreshRestoresEarlyRefreshAfterBackoff|GatewayRefreshesOnceAfterUpstreamRejectsToken|GatewayDisconnectStopsOnlyAffectedGrant|WorkspaceInitialGrantAndReplay)$'
+go vet ./internal/... ./cmd/server ./cmd/host-agent
+```
+
+网关与适配器首次合跑 `go test -count=1 ./internal/codexgateway ./internal/codexupstream` 时，适配器通过；新增的多次刷新夹具重复返回同一刷新令牌，网关按约定拒绝，输出 `The grant needs to be authorized again.`。夹具改为每次成功兑换都返回新令牌后，`go test -count=1 ./internal/codexgateway` 通过。
+
+**修复前的关键失败输出**（均为隔离测试）：
+
+| 场景 | 输出 |
+|---|---|
+| 同代容器替换、恢复预留未归还 | `replacement result = succeeded "", want ownership failure`；`empty recovery blocked the next placement: not enough cpu capacity on selected host` |
+| Agent 租约结束、终端准入、主机公钥 | `status="offline" error="Docker unavailable"`；`opened a new shell on a degraded Host`；`status=503`，预期 `status=400 code=INVALID_REQUEST` |
+| 正常续期后的提前刷新、远端撤权未确认 | `reads=1, refreshes=2 want 3`；`disconnect without a revocable token: reason="" revocations=1`；`revoking a possibly superseded token: reason="" revocations=2` |
+| Git 跨代、授权选项 | `Reset kept the previous generation's Git read alive`；`Different users in the same workspace had indistinguishable labels` |
+| 取消及清卷 | 错配回执后等待错误提示超时（`Timeout 4000ms exceeded`）；找不到带原 Workspace ID 的清理按钮（`Timeout 13000ms exceeded`）。 |
+
+浏览器夹具调试还暴露了模拟盘点缺少数组（`Cannot read properties of undefined (reading 'join')`）、内存剪贴板未跨页共享（`Opening the verification page did not write the device code`）、弹窗重复注入（`Cannot redefine property: clipboard`），以及从非登录页启动主题用例导致等待 `Username` 超时。最终运行器使用独立上下文、跨标签页的内存剪贴板和正确的登录入口，保留页面异常与未接管请求的失败断言。
 
 ### 隔离浏览器
 
@@ -80,7 +139,7 @@ CLOUDEX_TEST_SSH_HOST=1 go test -count=1 -v ./internal/httpapi -run '^TestSSHHos
 - `grants`：首次保存 `500` 后不重复登录，内存剪贴板验证复制与拒绝反馈；Access 打开时不探测，手动检查两次，依次显示 TLS 排查提示和鉴权成功。授权链接回到同一 Workspace。
 - `theme-menu`：仅以模拟 `auth/setup` 读取验证 Tab、Shift+Tab 与 Escape 的关闭及焦点。不是 U8 的完整后端和配色验收。
 
-`console.browser.js` 在同一构建的独立执行中通过夹具断言，但撤销路由后仍有 5 个同源 GET 被隔离检查拦截，进程退出 2，不登记通过提交。复验需在夹具退出时覆盖设置完成后工作区列表的后台读取。
+`console.browser.js` 在同一构建的独立执行中通过夹具断言，但撤销路由后仍有 5 个同源 GET 被隔离检查拦截，进程退出 2，不登记通过提交。未提交工作区的复验见[离线流程核对](#2026-12-12-离线流程核对)。
 
 ### 未提交工作区的其他证据
 

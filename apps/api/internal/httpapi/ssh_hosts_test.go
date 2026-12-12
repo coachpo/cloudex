@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/rand"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/coachpo/cloudex/apps/api/internal/control"
@@ -21,6 +22,15 @@ func TestSSHHostRegistrationBoundaries(t *testing.T) {
 	a.expectProblem("POST", "/hosts/ssh/probe", map[string]string{"address": "example:70000"}, 400, "INVALID_REQUEST")
 	a.expectProblem("POST", "/hosts/ssh", map[string]string{"name": "remote", "address": "example:22", "username": "tester", "password": "fixture"}, 400, "INVALID_REQUEST")
 	hostKey, _ := testSSHKey(t)
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey.PublicKey())))
+	input := map[string]string{"name": "remote", "address": "example:22", "username": "tester", "password": "fixture"}
+	for _, invalid := range []string{"restrict " + line, "# comment\n" + line, "wrong-type " + strings.Fields(line)[1]} {
+		input["host_key"] = invalid
+		a.expectProblem("POST", "/hosts/ssh", input, 400, "INVALID_REQUEST")
+	}
+	// A bare key plus a comment reaches the (unconfigured) connection manager.
+	input["host_key"] = line + " test host\n"
+	a.expectProblem("POST", "/hosts/ssh", input, 503, "SSH_UNAVAILABLE")
 	ca, _ := testSSHKey(t)
 	cert := &ssh.Certificate{Key: hostKey.PublicKey(), CertType: ssh.HostCert, ValidPrincipals: []string{"example"}, ValidBefore: ssh.CertTimeInfinity}
 	if err := cert.SignCert(rand.Reader, ca); err != nil {

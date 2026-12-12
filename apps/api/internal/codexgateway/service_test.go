@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coachpo/cloudex/apps/api/internal/codexupstream"
@@ -519,6 +521,78 @@ func TestGatewayRefreshesOnceAfterUpstreamRejectsToken(t *testing.T) {
 	}
 }
 
+func TestGatewayNormalRefreshRestoresEarlyRefreshAfterBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, s := testGrantGateway(t, "")
+		cfg := codexupstream.ChatGPTConfig()
+		cfg.Issuer = "http://127.0.0.1"
+		cfg.TokenURL, cfg.ModelsURL = cfg.Issuer+"/token", cfg.Issuer+"/models"
+		var refreshes, reads int
+		cfg.HTTPClient = &http.Client{Transport: fixtureTrip(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			switch r.URL.Path {
+			case "/token":
+				refreshes++
+				if refreshes == 1 {
+					w.WriteHeader(http.StatusTooManyRequests)
+				} else {
+					writeTestGrantRotation(w, r.Host, "a", fmt.Sprintf("rotation-%d", refreshes))
+				}
+			case "/models":
+				reads++
+				w.WriteHeader(http.StatusUnauthorized)
+			default:
+				t.Errorf("unexpected request: %s", r.URL.Path)
+			}
+			return w.Result(), nil
+		})}
+		client, err := codexupstream.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.clients[cfg.Channel] = client
+		a := installedTestAdmission(t, s, rejectedTestGrant(t, s), "rejected")
+		ctx := t.Context()
+		read := func(wantRefreshes int) Upstream {
+			t.Helper()
+			up, err := s.Upstream(ctx, a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := reads
+			if _, err := s.Models(ctx, a, up); !unauthorized(err) || reads != before+1 || refreshes != wantRefreshes {
+				t.Fatalf("catalog: %v, reads=%d, refreshes=%d want %d", err, reads-before, refreshes, wantRefreshes)
+			}
+			return up
+		}
+		old := read(0)
+		read(1) // Early refresh failed; do not loop after backoff.
+		time.Sleep(time.Minute)
+		read(1)
+		time.Sleep(58 * time.Minute)
+		read(2) // Normal expiration refresh. The new token is rejected too.
+		if _, err := s.Models(ctx, a, old); !unauthorized(err) {
+			t.Fatal("late old-token rejection was not returned")
+		}
+		read(3)
+		read(3)
+
+		// A delayed refusal of a normal token must not replace the refusal
+		// already recorded for its normally refreshed successor.
+		time.Sleep(59 * time.Minute)
+		previous, err := s.Upstream(ctx, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(59 * time.Minute)
+		read(5)
+		if _, err := s.Models(ctx, a, previous); !unauthorized(err) {
+			t.Fatal("late normal-token rejection was not returned")
+		}
+		read(6)
+	})
+}
+
 func TestGatewayRefreshesAfterResponsesRejectToken(t *testing.T) {
 	for _, mode := range []string{"sse", "websocket"} {
 		t.Run(mode, func(t *testing.T) {
@@ -581,13 +655,17 @@ func TestGatewayRefreshesAfterResponsesRejectToken(t *testing.T) {
 }
 
 func writeRotatedGrant(w http.ResponseWriter, host, identity string) {
+	writeTestGrantRotation(w, host, identity, "rotated-"+identity)
+}
+
+func writeTestGrantRotation(w http.ResponseWriter, host, identity, refreshToken string) {
 	claims, _ := json.Marshal(map[string]any{
 		"sub": identity, "iss": "http://" + host, "aud": codexupstream.ChatGPTResource, "client_id": "registration-" + identity,
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"access_token":  "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(claims) + ".c3ludGhldGlj",
-		"refresh_token": "rotated-" + identity, "expires_in": 3600, "token_type": "bearer",
+		"refresh_token": refreshToken, "expires_in": 3600, "token_type": "bearer",
 		"scope": "chatgpt.tokens.use.direct resource.invoke offline_access",
 	})
 }
@@ -628,6 +706,83 @@ func TestGatewayRecoveryAfterExchangeBeforePersistence(t *testing.T) {
 	if err != nil || after.Reason != "refresh_outcome_unknown" ||
 		after.GrantEpoch != g.GrantEpoch+1 || after.TokenVersion != g.TokenVersion || exchanges.Load() != 1 {
 		t.Fatalf("restart did not fence the unresolved exchange: %v, requests=%d", err, exchanges.Load())
+	}
+}
+
+type pauseFirstLog struct {
+	slog.Handler
+	entered, resume chan struct{}
+	paused          atomic.Bool
+}
+
+func (h *pauseFirstLog) Handle(context.Context, slog.Record) error {
+	if h.paused.CompareAndSwap(false, true) {
+		close(h.entered)
+		<-h.resume
+	}
+	return nil
+}
+
+func TestReauthorizationPreservesNewTokenRejection(t *testing.T) {
+	var exchanges atomic.Int32
+	var reject atomic.Bool
+	reject.Store(true)
+	fake := rejectingUpstream(t, "/models", &exchanges, &reject)
+	_, s := testGrantGateway(t, fake.URL)
+	old := rejectedTestGrant(t, s)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	refuse := func(g store.Grant) {
+		t.Helper()
+		up, err := s.upstream(ctx, g.ID, g.GrantEpoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.models(ctx, g.ID, g.GrantEpoch, up); !unauthorized(err) {
+			t.Fatalf("catalog refusal: %v", err)
+		}
+	}
+	refuse(old)
+	// Pause after the early refresh is registered but before the exchange.
+	previous := slog.Default()
+	gate := &pauseFirstLog{Handler: slog.NewTextHandler(io.Discard, nil), entered: make(chan struct{}), resume: make(chan struct{})}
+	slog.SetDefault(slog.New(gate))
+	defer slog.SetDefault(previous)
+	release := sync.OnceFunc(func() { close(gate.resume) })
+	defer release()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.upstream(ctx, old.ID, old.GrantEpoch)
+		done <- err
+	}()
+	select {
+	case <-gate.entered:
+	case <-ctx.Done():
+		t.Fatal("early refresh did not start")
+	}
+	token, err := s.openGrant(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token.AccessToken, token.RefreshToken = "replacement", "replacement-refresh"
+	attempt := &authorizationAttempt{id: store.ID(), owner: "fixture", channel: old.Channel, grantID: old.ID,
+		epoch: old.GrantEpoch, status: "ready", token: token, expires: time.Now().Add(time.Minute)}
+	s.mu.Lock()
+	s.attempts[attempt.id] = attempt
+	s.mu.Unlock()
+	current, err := s.ConfirmAuthorization(ctx, attempt.owner, attempt.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse(current)
+	release()
+	if err := <-done; !errors.Is(err, errGrantMoved) {
+		t.Fatalf("old exchange: %v", err)
+	}
+	before := exchanges.Load()
+	refuse(current)
+	if exchanges.Load() != before+1 {
+		t.Fatal("late old refresh erased the new grant's 401")
 	}
 }
 
@@ -693,14 +848,17 @@ func TestGatewayDisconnectStopsOnlyAffectedGrant(t *testing.T) {
 	tokenSeen := make(chan string, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/token":
+			writeRotatedGrant(w, r.Host, "changed")
 		case "/discovery":
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"issuer": "http://" + r.Host, "revocation_endpoint": "http://" + r.Host + "/revoke",
 			})
 		case "/revoke":
-			revocations.Add(1)
-			_ = r.ParseForm()
-			tokenSeen <- r.Form.Get("client_id") + ":" + r.Form.Get("token_type_hint") + ":" + r.Form.Get("token")
+			if revocations.Add(1) == 1 {
+				_ = r.ParseForm()
+				tokenSeen <- r.Form.Get("client_id") + ":" + r.Form.Get("token_type_hint") + ":" + r.Form.Get("token")
+			}
 			w.WriteHeader(http.StatusOK)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -732,5 +890,41 @@ func TestGatewayDisconnectStopsOnlyAffectedGrant(t *testing.T) {
 	}
 	if refs, err := s.Store.GrantWorkspaces(t.Context(), a.ID); err != nil || len(refs) != 2 {
 		t.Fatalf("disconnect lost its affected-Workspace references: %v", err)
+	}
+
+	identity := persistTestGrant(t, s, codexupstream.ChannelChatGPT, codexupstream.Grant{
+		ClientID: "registration-profile", Subject: "profile", Scopes: []string{"openid", "profile"},
+	})
+	if got, err := s.DisconnectGrant(t.Context(), identity.ID); err != nil || got.Status != store.GrantDisconnected ||
+		got.Reason != "remote_revocation_unconfirmed" || len(got.Credential) != 0 || revocations.Load() != 1 {
+		t.Errorf("disconnect without a revocable token: reason=%q revocations=%d err=%v", got.Reason, revocations.Load(), err)
+	}
+	if err := s.Store.BeginGrantRefresh(t.Context(), b.ID, b.GrantEpoch, b.TokenVersion, "interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.RecoverGrantRefreshes(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.DisconnectGrant(t.Context(), b.ID); err != nil || got.Status != store.GrantDisconnected ||
+		got.Reason != "remote_revocation_unconfirmed" || len(got.Credential) != 0 || revocations.Load() != 2 {
+		t.Errorf("revoking a possibly superseded token: reason=%q revocations=%d err=%v", got.Reason, revocations.Load(), err)
+	}
+	for subject, reason := range map[string]string{"changed": "grant_identity_or_scope_changed", "other": "refresh_rejected"} {
+		changed := persistTestGrant(t, s, codexupstream.ChannelChatGPT, codexupstream.Grant{
+			ClientID: "registration-" + subject, Subject: subject, Resource: codexupstream.ChatGPTResource,
+			Scopes:      []string{"profile", "offline_access", "resource.invoke", "chatgpt.tokens.use.direct"},
+			AccessToken: "original", RefreshToken: "original-refresh", ExpiresAt: time.Now().Add(-time.Minute),
+		})
+		if _, err := s.upstream(t.Context(), changed.ID, changed.GrantEpoch); err == nil {
+			t.Fatal("accepted a rotation with changed identity or permissions")
+		}
+		if g, err := s.Store.Grant(t.Context(), changed.ID); err != nil || g.Reason != reason {
+			t.Fatalf("unexpected rotation result: %q, %v", g.Reason, err)
+		}
+		before := revocations.Load()
+		if got, err := s.DisconnectGrant(t.Context(), changed.ID); err != nil || got.Status != store.GrantDisconnected ||
+			got.Reason != "remote_revocation_unconfirmed" || len(got.Credential) != 0 || revocations.Load() != before+1 {
+			t.Errorf("rejected rotation reported remote revocation: reason=%q err=%v", got.Reason, err)
+		}
 	}
 }

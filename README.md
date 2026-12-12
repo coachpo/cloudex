@@ -29,7 +29,7 @@ docker compose up -d --build
 2. 默认 Compose 通过本机 Agent 接入 Docker。其他机器见[加入远程 Host](docs/operations.md#加入远程-host)。
 3. 确认 **Hosts** 中目标 Host 在线。在 **New workspace** 选择 Host 和资源，创建空仓库或填写 HTTPS 仓库地址与分支。私有仓库可单独填写凭据。
 4. 在 **设置 → SSH 公钥** 添加客户端公钥，再按[连接步骤](docs/operations.md#通过-ssh-连接-workspace)验证两层主机密钥并打开 `/workspace/project`。也可以在 **Web terminal** 打开 Shell。
-5. 使用托管 Codex 时，在设置页添加授权，再在 Workspace 设置中绑定。默认 Compose 自动为本机 Host 提供 Docker 私网内的推理入口。远程 Host 的网络配置见 [Codex 网关](docs/operations.md#codex-网关)。
+5. 使用托管 Codex 时，在设置页添加授权，再在新建 Workspace 时选择或在已有 Workspace 的设置中绑定。默认 Compose 自动为本机 Host 提供 Docker 私网内的推理入口。远程 Host 的网络配置见 [Codex 网关](docs/operations.md#codex-网关)。
 
 ## 单元
 

@@ -7,10 +7,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { hostName, statusName } from "@/lib/i18n";
 import { Empty, Loading, Meter, Notice, PageHeader } from "@/components/shared";
+import { GrantOptions } from "@/components/grant-options";
+import { grantsQuery } from "@/lib/grants";
 import { Dices, Server, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { APIError, canPlaceOnHost, GiB, hostListQuery, idempotencyKey, hostPlacementIssue, hostResourceFields, MiB, submitWorkspaceOperation,
+import { APIError, canPlaceOnHost, GiB, hostListQuery, idempotencyKey, hostPlacementIssue, hostResourceFields, MiB, mutationOutcomeUnknown, submitWorkspaceOperation,
   templatesQuery, workspaceOrHostNameMaxLength, wsPath, type Host, type HostResources } from "@/lib/api";
 import { randomWorkspaceName } from "@/lib/workspace-name";
 
@@ -20,6 +22,11 @@ export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
   const client = useQueryClient();
   const templates = useQuery(templatesQuery);
   const hosts = useQuery(hostListQuery);
+  const grantQuery = useQuery(grantsQuery);
+  const grants = grantQuery.data?.grants ?? [];
+  const [grantID, setGrantID] = useState("");
+  const [retryChanged, setRetryChanged] = useState(false);
+  const [unconfirmedKey, setUnconfirmedKey] = useState<string>();
   const template = templates.data?.[0];
   const [selectedHost, setHost] = useState(initialHostID);
   const [name, setName] = useState<string>();
@@ -40,9 +47,13 @@ export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
   };
   const mutation = useMutation({
     gcTime: 0,
-    mutationFn: ({body,key}: {body: unknown; key: string}) => submitWorkspaceOperation("/workspaces","POST",body,key),
-    onSettled: (_data, error) => {
+    mutationFn: ({body,key}: {body: {grant_id?: string}; key: string}) => submitWorkspaceOperation("/workspaces","POST",body,key),
+    onSettled: (data, error, {body, key}) => {
+      // Validation can reject a retry before the original receipt is looked up.
+      if (data) setUnconfirmedKey(undefined);
+      else if (mutationOutcomeUnknown(error)) setUnconfirmedKey(key);
       client.invalidateQueries({queryKey:hostListQuery.queryKey});
+      if (body.grant_id) client.invalidateQueries({queryKey:grantsQuery.queryKey});
       if (error instanceof APIError && (error.code === "HOST_INCOMPATIBLE" || error.code === "HOST_IMAGE_CHECK_FAILED")) {
         client.invalidateQueries({queryKey:templatesQuery.queryKey});
       }
@@ -53,23 +64,34 @@ export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
       router.push(wsPath(workspace_id) + "/access");
     },
   });
-  const maySubmit = !!host && (eligible(host) || mutation.isError);
+  const grantUnavailable = !!grantID && (grantQuery.isError || !grants.some(g => g.id === grantID && g.status === "active"));
+  const retrying = !!unconfirmedKey && mutation.variables?.key === unconfirmedKey;
+  const maySubmit = !!host && (eligible(host) || retrying) &&
+    (!grantUnavailable || (retrying && mutation.variables?.body.grant_id === grantID));
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!host || !maySubmit || mutation.isPending) return;
     const f = new FormData(e.currentTarget);
     // Match the API's Unicode whitespace trimming before deriving the retry identity.
-    const name = String(f.get("name")).replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-    const repository = { url: f.get("url"), branch: f.get("branch") };
+    const trimmed = (field: string) => String(f.get(field)).replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    const name = trimmed("name");
+    const repository = { url: trimmed("url"), branch: f.get("branch") };
     const username = String(f.get("repo_username") ?? "");
     const token = String(f.get("repo_token") ?? "");
     const credential = username || token ? { username, token } : undefined;
     const body = {
-      name,template_id:template?.id,auto_start:f.has("auto"),
+      name,template_id:template?.id,auto_start:f.has("auto"),grant_id:grantID || undefined,
       repository:{...repository, credential},
       placement:{type:"manual",host_id:host.id}, resources,
     };
     const payload = JSON.stringify({ ...body, repository: { ...repository, username: credential?.username } });
+    // A disconnected grant may still have a committed receipt, but must
+    // not be used for a different creation after a lost response.
+    if (request.current?.payload !== payload && (grantUnavailable || !eligible(host))) {
+      setRetryChanged(true);
+      return;
+    }
+    setRetryChanged(false);
     if (request.current?.payload !== payload) request.current = { payload, key: idempotencyKey() };
     mutation.mutate({key:request.current.key,body});
   };
@@ -77,7 +99,7 @@ export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
     <PageHeader crumbs={[{ href: "/workspaces", label: t("workspaces") }]} current={t("newWorkspace")} title={t("newWorkspace")}
       description={template && <>{template.name} · <code className="wide-code">{template.image}</code></>}/>
     {!template ? (templates.error ? <Notice error={templates.error} retry={()=>templates.refetch()}/> : <Loading label={t("loadingTemplate")}/>) :
-      <form className="create-layout" method="post" aria-label={t("workspaceConfig")} onSubmit={submit}>
+      <form className="create-layout" method="post" aria-label={t("workspaceConfig")} onSubmit={submit} onChange={()=>setRetryChanged(false)}>
         <div className="stack-lg">
           <section className="panel form" aria-labelledby="new-workspace-placement">
             <div className="section-head mb-0"><h2 id="new-workspace-placement">{t("placement")}</h2></div>
@@ -119,6 +141,17 @@ export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
             </Field>
             <label className="label-inline"><input type="checkbox" name="auto" defaultChecked/> {t("keepWorkspaceRunning")}</label>
           </section>
+          {(grantID || grants.length > 0 || grantQuery.error) && <section className="panel form" aria-labelledby="new-workspace-grant">
+            <div className="section-head mb-0"><h2 id="new-workspace-grant">{t("grantBindingHeading")}</h2></div>
+            {grantQuery.error && <Notice error={grantQuery.error} retry={() => grantQuery.refetch()}/>}
+            {(grantID || grants.length > 0) && <Field className="fields">
+              <FieldLabel htmlFor="workspace-authorization">{t("grantBindingChoice")}</FieldLabel>
+              <select className="field" id="workspace-authorization" name="grant_id" value={grantID}
+                disabled={mutation.isPending} onChange={event => setGrantID(event.target.value)}>
+                <GrantOptions grants={grants} selected={grantID}/>
+              </select>
+            </Field>}
+          </section>}
           <section className="panel form" aria-labelledby="new-workspace-repository">
             <div className="section-head mb-0"><h2 id="new-workspace-repository">{t("repository")}</h2></div>
             <Field className="fields"><FieldLabel htmlFor="url">{t("repoUrl")} <span className="optional">{t("optional")}</span></FieldLabel>
@@ -136,7 +169,8 @@ export function NewWorkspaceForm({ initialHostID }: { initialHostID: string }) {
             </FieldGroup>
             <Field className="fields"><FieldLabel htmlFor="branch">{t("gitBranch")}</FieldLabel><input className="field font-mono" name="branch" id="branch" defaultValue="main" required maxLength={128}/></Field>
           </section>
-          {mutation.error && <Notice error={mutation.error}/>}
+          {retryChanged ? <p className="notice" role="alert">{t("creationRetryChanged")}</p> :
+            mutation.error && <Notice error={mutation.error}/>}
           <div className="form-actions"><Button disabled={!maySubmit || mutation.isPending}>{mutation.isPending ? t("queueingWorkspace") : t("createWorkspace")}</Button>
             <Button asChild variant="ghost"><Link href="/workspaces">{t("cancel")}</Link></Button></div>
         </div>

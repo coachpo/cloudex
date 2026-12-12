@@ -769,6 +769,96 @@ func (e createFailureEngine) NoWorkspaceArtifacts(context.Context, runtime.Spec)
 	return e.artifacts()
 }
 
+func TestReplacementCannotAdoptAnotherContainerAfterInit(t *testing.T) {
+	db, w, ci := seedRecoveryWorkspace(t, "running", nil)
+	engine := createFailureEngine{lifecycleEngine: &lifecycleEngine{containers: map[int]*runtime.Container{1: &ci}}}
+	engine.run = func() (int, error) {
+		other := *engine.containers[2]
+		other.ID = "different-container"
+		engine.containers[2] = &other
+		return 0, nil
+	}
+	op := runOperation(t, &Control{Store: db, Engine: engine}, w.ID, "rebuild", false)
+	if op.Status != "failed" || !strings.Contains(op.Error, runtime.ErrOwnership.Error()) {
+		t.Fatalf("replacement result = %s %q, want ownership failure", op.Status, op.Error)
+	}
+	if _, err := db.Container(t.Context(), w.ID, 2); !errors.Is(err, store.ErrMissing) {
+		t.Fatalf("unexpected replacement record: %v", err)
+	}
+	if other := engine.containers[2]; other == nil || other.ID != "different-container" {
+		t.Fatal("failure cleanup removed the replacement container")
+	}
+}
+
+type recoveryFailureEngine struct {
+	*lifecycleEngine
+	remaining bool
+}
+
+func (e recoveryFailureEngine) NoWorkspaceArtifacts(_ context.Context, s runtime.Spec) (bool, error) {
+	// A failed Reset can leave only the new project volume, not the retired one.
+	return !e.remaining || s.ProjectVolumeRevision == 0, nil
+}
+
+func TestRecoverySettlesReacquiredCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		kind      string
+		remaining bool
+	}{
+		{"rebuild", false}, {"reset", false}, {"reset", true},
+	} {
+		t.Run(fmt.Sprintf("%s/remaining=%v", tc.kind, tc.remaining), func(t *testing.T) {
+			ctx := t.Context()
+			db, err := store.Open(ctx, filepath.Join(t.TempDir(), "recovery.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if err := db.SetLocalHostCertificate(ctx, "fixture"); err != nil {
+				t.Fatal(err)
+			}
+			w := store.Workspace{ID: store.ID(), Name: "first", HostID: store.LocalHostID, Image: "fixture",
+				Branch: "main", CPU: 500, Memory: 512, Disk: 1 << 30, Desired: "running"}
+			report := store.HostReport{Healthy: true, MaxOperations: 1, CPU: w.CPU, Memory: w.Memory << 20,
+				Images: []store.ImageStatus{{Image: w.Image, Ready: true}}}
+			if err := db.Heartbeat(ctx, w.HostID, "fixture", report); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.SetHostDisk(ctx, w.HostID, w.Disk); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Create(ctx, w, "", "", nil); err != nil {
+				t.Fatal(err)
+			}
+			engine := recoveryFailureEngine{lifecycleEngine: &lifecycleEngine{ensure: func() error {
+				return errors.New("provision failed after image preflight")
+			}}, remaining: tc.remaining}
+			c := &Control{Store: db, Engine: engine}
+			if !c.operation(ctx) {
+				t.Fatal("create was not processed")
+			}
+			if r, err := db.WorkspaceReservation(ctx, w.ID); err != nil || r.Status != "released" {
+				t.Fatalf("clean create: %s %v", r.Status, err)
+			}
+			op := runOperation(t, c, w.ID, tc.kind, false)
+			if op.Status != "failed" || op.Error != "provision failed after image preflight" {
+				t.Fatalf("unexpected failure: %+v", op)
+			}
+			next := w
+			next.ID, next.Name = store.ID(), "second"
+			_, err = db.Create(ctx, next, "", "", nil)
+			if tc.remaining {
+				var capacity *store.CapacityError
+				if !errors.As(err, &capacity) {
+					t.Fatalf("remaining volume did not hold capacity: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("empty recovery blocked the next placement: %v", err)
+			}
+		})
+	}
+}
+
 func TestFailedCreateSettlesReservation(t *testing.T) {
 	missingImage := func(string) bool { return false }
 	for _, tc := range []struct {

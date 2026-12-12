@@ -28,7 +28,7 @@
 授权创建后，渠道与身份固定。ChatGPT 重授权时，如果保存了已验证的邮箱，授权链接会用它作为 `login_hint`。邮箱不作为身份依据。重授权确认同一注册、同一 subject，以及适用的上游用户和 workspace 后替换整份授权。选择了其他身份时，本次结果作废。成功替换递增授权代次 `grant_epoch`，已有绑定保留，旧会话上下文失去续写资格。
 
 - [令牌生效时间](../apps/api/internal/codexupstream/identity.go)容许控制面时钟落后两分钟。遇到尚未生效的令牌时，先校准控制面主机或 VM 的时钟。
-- 上游返回 `401` 时不重放被拒绝的请求。下一次请求可提前刷新一次，不受最早刷新时间限制，仍遵守临时失败退避。由提前刷新得到的令牌，或刷新失败后仍在使用的令牌，再被拒绝时不再提前刷新。
+- 上游返回 `401` 时不重放被拒绝的请求。下一次请求可提前刷新一次，不受最早刷新时间限制，仍遵守临时失败退避。由提前刷新得到的令牌，或刷新失败后仍在使用的令牌，再被拒绝时不再提前刷新。之后正常到期刷新得到的新令牌可独立触发一次提前刷新。
 - 同一授权的并发请求共享刷新。正常刷新不终止原身份的流，新握手和新请求使用新令牌。临时失败保留授权；明确失效或可能已经兑换却未确认持久化时要求重新授权。迟到的刷新结果不得覆盖已替换或断开的授权。[刷新边界](../apps/api/internal/codexgateway/tokens.go) · [ChatGPT 会话时效](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) · [ChatGPT 刷新错误](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery#refresh-errors)
 
 ## 换绑和上下文

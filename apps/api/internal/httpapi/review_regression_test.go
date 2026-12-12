@@ -92,7 +92,7 @@ func TestCreateInitializationFailureRemovesCandidate(t *testing.T) {
 	}
 	select {
 	case candidate := <-engine.removed:
-		if candidate.WorkspaceID != created.Workspace || candidate.Generation != 1 {
+		if candidate.WorkspaceID != created.Workspace || candidate.Generation != 1 || candidate.RemoveContainerID != "failed-candidate" {
 			t.Fatalf("removed wrong candidate: %+v", candidate)
 		}
 	default:

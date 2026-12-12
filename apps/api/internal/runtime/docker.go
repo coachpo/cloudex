@@ -347,6 +347,9 @@ func (d *Docker) Remove(ctx context.Context, s Spec) (outErr error) {
 	if e != nil {
 		return e
 	}
+	if s.RemoveContainerID != "" && s.RemoveContainerID != c.ID {
+		return ErrOwnership
+	}
 	_, e = d.cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true})
 	if errdefs.IsNotFound(e) {
 		return nil

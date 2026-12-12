@@ -112,7 +112,10 @@ func (c *Control) operation(ctx context.Context) bool {
 	run, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	run = runtime.WithOperation(run, o.ID, w.ID)
-	state, container, e := c.lifecycle(run, w, o)
+	// Reset can advance the volume revision before provisioning fails. Verify
+	// the actual target rather than the revision at dispatch.
+	target := spec(w, o.Target)
+	state, container, e := c.lifecycle(run, w, o, &target)
 	if ctx.Err() != nil {
 		return false
 	} // replay the same operation and generation on restart
@@ -121,19 +124,19 @@ func (c *Control) operation(ctx context.Context) bool {
 		message = e.Error()
 	}
 	retry := errors.Is(e, errResetCheckpoint) || (c.Agents != nil && e != nil && (errors.Is(e, runtime.ErrHostUnavailable) || run.Err() != nil))
-	cleanCreate := false
-	if !retry && e != nil && o.Type == "create" {
+	rejected, isRejected := errors.AsType[rejection](e)
+	cleanProvision := false
+	if !retry && !isRejected && e != nil && (o.Type == "create" || o.Reacquired) {
 		if verifier, ok := c.EngineFor(w.HostID).(interface {
 			NoWorkspaceArtifacts(context.Context, runtime.Spec) (bool, error)
 		}); ok {
 			check, stop := context.WithTimeout(runtime.WithOperation(ctx, o.ID, w.ID), 10*time.Second)
-			var verificationErr error
-			cleanCreate, verificationErr = verifier.NoWorkspaceArtifacts(check, spec(w, o.Target))
+			absent, verificationErr := verifier.NoWorkspaceArtifacts(check, target)
 			retry = errors.Is(verificationErr, runtime.ErrHostUnavailable) || check.Err() != nil
+			cleanProvision = absent && verificationErr == nil
 			stop()
 		}
 	}
-	rejected, isRejected := errors.AsType[rejection](e)
 	if retry {
 		slog.Warn("lifecycle outcome unconfirmed; operation requeued", "operation", o.ID, "type", o.Type, "host", w.HostID, "error", e)
 	}
@@ -142,8 +145,8 @@ func (c *Control) operation(ctx context.Context) bool {
 		switch {
 		case retry:
 			err = c.Store.RetryOp(ctx, o.ID, "Waiting to confirm the operation outcome: "+message)
-		case cleanCreate:
-			err = c.Store.FailCleanCreate(ctx, o, message)
+		case cleanProvision:
+			err = c.Store.FailCleanProvision(ctx, o, message)
 		case errors.Is(e, errStartUnverified):
 			err = c.Store.FailUnverifiedStart(ctx, o, message)
 		case isRejected:
@@ -168,7 +171,7 @@ func (c *Control) operation(ctx context.Context) bool {
 	return true
 }
 
-func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Operation) (_ string, _ *store.Container, err error) {
+func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Operation, target *runtime.Spec) (_ string, _ *store.Container, err error) {
 	engine := c.EngineFor(w.HostID)
 	startRecorded := o.Type == "start" && o.Phase == startMayHaveRun
 	verifyStart := o.Type == "start" && (startRecorded || w.StartUnverified)
@@ -185,7 +188,6 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 			err = rejection{error: err}
 		}
 	}()
-	target := spec(w, o.Target)
 	target.SSHNetwork = c.SSH.Network
 	if o.Type == "create" || replacing {
 		target.CreationOperationID = o.ID
@@ -194,11 +196,11 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 		if o.Type == "start" || o.Type == "stop" {
 			return c.Inspect(ctx, w)
 		}
-		return engine.Inspect(ctx, target)
+		return engine.Inspect(ctx, *target)
 	}
 	switch o.Type {
 	case store.PurgeRetainedVolumes:
-		return "", nil, engine.Purge(ctx, target, true)
+		return "", nil, engine.Purge(ctx, *target, true)
 	case "delete":
 		for _, generation := range []int{w.Generation, w.Generation + 1} {
 			if generation > 0 {
@@ -208,13 +210,13 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 			}
 		}
 		if o.Purge {
-			if e := engine.Purge(ctx, target, true); e != nil {
+			if e := engine.Purge(ctx, *target, true); e != nil {
 				return "", nil, e
 			}
 		}
 		return "deleted", nil, nil
 	case "rebuild", "reset":
-		if e := c.checkReplacementImage(ctx, engine, w, o, target); e != nil {
+		if e := c.checkReplacementImage(ctx, engine, w, o, *target); e != nil {
 			if _, missing := errors.AsType[workspaceImageMissing](e); missing && w.Observed == "rebuilding" && (o.Type == "rebuild" || o.Phase == 0) {
 				return "", nil, c.verifyPreviousContainer(ctx, w, e)
 			}
@@ -230,10 +232,10 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 			}
 		}
 		if o.Type == "reset" && o.Phase == 0 {
-			if e := engine.Remove(ctx, target); e != nil {
+			if e := engine.Remove(ctx, *target); e != nil {
 				return "", nil, e
 			}
-			if e := engine.Purge(ctx, target, false); e != nil {
+			if e := engine.Purge(ctx, *target, false); e != nil {
 				return "", nil, e
 			}
 			revision, e := c.Store.AdvanceResetVolume(ctx, o)
@@ -280,27 +282,29 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 			return "", nil, e
 		}
 	case "create", "rebuild", "reset":
-		ci, e = engine.Ensure(ctx, target)
+		ci, e = engine.Ensure(ctx, *target)
 		if e != nil {
 			return "", nil, e
 		}
+		if !ci.CreatedByOperation(o.ID) {
+			return "", nil, fmt.Errorf("%w: candidate creation operation does not match. Use a Host Agent built from the same revision as the control plane", runtime.ErrOwnership)
+		}
+		candidate := *target
+		candidate.RemoveContainerID = ci.ID
 		defer func() {
-			if err == nil || (c.Agents != nil && (ctx.Err() != nil || errors.Is(err, runtime.ErrHostUnavailable))) {
+			if err == nil || errors.Is(err, runtime.ErrOwnership) || (c.Agents != nil && (ctx.Err() != nil || errors.Is(err, runtime.ErrHostUnavailable))) {
 				return
 			}
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			// The failed candidate is not recorded as the active generation.
 			// Remove only its container; the named volumes belong to the Workspace.
-			if e := engine.Remove(cleanup, target); e != nil {
+			if e := engine.Remove(cleanup, candidate); e != nil {
 				err = errors.Join(err, fmt.Errorf("remove failed container candidate: %w", e))
 			}
 		}()
-		if !ci.CreatedByOperation(o.ID) {
-			return "", nil, fmt.Errorf("%w: candidate creation operation does not match. Use a Host Agent built from the same revision as the control plane", runtime.ErrOwnership)
-		}
 		if ci.State == "created" {
-			if e = c.applyGitCredential(ctx, engine, target, ci.ID); e != nil {
+			if e = c.applyGitCredential(ctx, engine, *target, ci.ID); e != nil {
 				return "", nil, e
 			}
 		}
@@ -331,10 +335,14 @@ func (c *Control) lifecycle(ctx context.Context, w store.Workspace, o store.Oper
 	default:
 		return "", nil, errors.New("unknown lifecycle operation")
 	}
-	ci, e = inspect()
+	verified, e := inspect()
 	if e != nil {
 		return "", nil, e
 	}
+	if verified.ID != ci.ID {
+		return "", nil, fmt.Errorf("%w: container changed during %s", runtime.ErrOwnership, o.Type)
+	}
+	ci = verified
 	var state string
 	switch ci.State {
 	case "running":

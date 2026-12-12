@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/coachpo/cloudex/apps/api/internal/control"
 	"github.com/coachpo/cloudex/apps/api/internal/runtime"
+	"github.com/coachpo/cloudex/apps/api/internal/store"
 	"github.com/coder/websocket"
 )
 
@@ -245,6 +248,108 @@ func TestTerminalRechecksLifecycleAdmissionAfterInspect(t *testing.T) {
 	close(engine.resumeInspect)
 	if err := <-result; websocket.CloseStatus(err) != websocket.StatusPolicyViolation || engine.opened.Load() {
 		t.Fatalf("terminal opened after a stop was queued: opened=%v, err=%v", engine.opened.Load(), err)
+	}
+}
+
+type terminalHosts struct{ engine runtime.Engine }
+
+func (h terminalHosts) Engine(string) runtime.Engine { return h.engine }
+func (h terminalHosts) DialSSH(context.Context, string, string, netip.AddrPort) (net.Conn, error) {
+	panic("unexpected SSH dial")
+}
+
+func TestTerminalRechecksHostAfterInspection(t *testing.T) {
+	db := newDB(t)
+	w := seedWorkspace(t, db, "running", nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := db.SetLocalHostCertificate(ctx, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	healthy := func() {
+		if err := db.Heartbeat(ctx, store.LocalHostID, "fixture", store.HostReport{Healthy: true, MaxOperations: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	healthy()
+	shell := &shellRecorder{closed: make(chan struct{})}
+	engine := &terminalAdmissionEngine{
+		shellEngine: shellEngine{inspectedContainer{container: runtime.Container{ID: "fixture-container", State: "running"}}, shell},
+		inspecting:  make(chan struct{}), resumeInspect: make(chan struct{}),
+		opening: make(chan struct{}), resumeOpen: make(chan struct{}),
+	}
+	close(engine.resumeOpen)
+	a := newTestAPI(t, &control.Control{Store: db, Agents: terminalHosts{engine}})
+	a.login()
+	result := terminalCloseResult(ctx, a, w.ID)
+	select {
+	case <-engine.inspecting:
+	case <-ctx.Done():
+		t.Fatal("terminal did not inspect the container")
+	}
+	if err := db.AgentDegraded(ctx, store.LocalHostID, "fixture", "agent", 1, "Docker unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	close(engine.resumeInspect)
+	select {
+	case <-engine.opening:
+		t.Fatal("opened a new shell on a degraded Host")
+	case err := <-result:
+		if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+			t.Fatalf("degraded Host: %v", err)
+		}
+	}
+	healthy()
+	engine.inspecting = make(chan struct{})
+	conn, err := dialTerminal(ctx, a, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	select {
+	case <-engine.opening:
+	case <-ctx.Done():
+		t.Fatal("recovered Host did not open a shell")
+	}
+}
+
+func TestTerminalRejectsHostDegradedWhileOpening(t *testing.T) {
+	db := newDB(t)
+	w := seedWorkspace(t, db, "running", nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := db.SetLocalHostCertificate(ctx, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Heartbeat(ctx, store.LocalHostID, "fixture", store.HostReport{Healthy: true, MaxOperations: 1}); err != nil {
+		t.Fatal(err)
+	}
+	shell := &shellRecorder{closed: make(chan struct{})}
+	engine := &terminalAdmissionEngine{
+		shellEngine: shellEngine{inspectedContainer{container: runtime.Container{ID: "fixture-container", State: "running"}}, shell},
+		inspecting:  make(chan struct{}), resumeInspect: make(chan struct{}),
+		opening: make(chan struct{}), resumeOpen: make(chan struct{}),
+	}
+	close(engine.resumeInspect)
+	a := newTestAPI(t, &control.Control{Store: db, Agents: terminalHosts{engine}})
+	a.login()
+	result := terminalCloseResult(ctx, a, w.ID)
+	select {
+	case <-engine.opening:
+	case <-ctx.Done():
+		t.Fatal("shell did not open")
+	}
+	if err := db.AgentDegraded(ctx, store.LocalHostID, "fixture", "agent", 1, "Docker unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	close(engine.resumeOpen)
+	if err := <-result; websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("shell not rejected after Host degradation: %v", err)
+	}
+	select {
+	case <-shell.closed:
+	default:
+		t.Fatal("rejected PTY was not closed")
 	}
 }
 

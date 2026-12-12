@@ -44,6 +44,7 @@ async page => {
     "/workspaces/fixture/git": { head: "head", status: "status\n".repeat(120), patch: "diff --git a/x b/x\n--- a/x\n+++ b/x\n" + "-old\n+new\n".repeat(60), truncated: false },
     "/workspaces/fixture/logs": { text: "line\n".repeat(120), truncated: false },
     "/operations": operations,
+    "/operations/summary": { in_flight: 0 },
     "/settings": {
       workspace_image: "workspace:saved", ssh_host: "", ssh_bind: "127.0.0.1", agent_public_address: "",
       codex_config_toml: "", codex_agents_md: "",
@@ -553,9 +554,14 @@ async page => {
     let markHeld;
     const heldChunk = new Promise(resolve => { markHeld = resolve; });
     const waitForChunkRelease = new Promise(resolve => { releaseChunk = resolve; });
-    const chunkPattern = "**/_next/static/chunks/**/*.js";
+    const chunkPattern = origin + "/_next/static/chunks/**/*.js";
     const holdTerminalChunk = async route => {
-      const response = await route.fetch();
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch({ maxRedirects: 0 });
+      if (response.status() >= 300 && response.status() < 400) {
+        await route.abort();
+        throw new Error("Unexpected UI chunk redirect");
+      }
       if ((await response.text()).includes("xterm-rows")) {
         markHeld(route.request().url());
         await waitForChunkRelease;
@@ -563,9 +569,12 @@ async page => {
       await route.fulfill({ response });
     };
     await page.route(chunkPattern, holdTerminalChunk);
+    let chunkTimeout;
     try {
       await page.goto(terminalPage);
-      const chunk = await heldChunk;
+      const chunk = await Promise.race([heldChunk, new Promise((_, reject) => {
+        chunkTimeout = setTimeout(() => reject(new Error("Timed out waiting for the xterm chunk")), 10000);
+      })]);
       data["/hosts/fixture"] = { ...directHost, healthy: false, status: "degraded" };
       await page.getByText(/Degraded\. Showing the last reported workspace state\./).waitFor();
       const chunkDelivered = page.waitForResponse(chunk);
@@ -578,6 +587,7 @@ async page => {
       await connected.waitFor();
       check(sockets.length === 4, "The terminal did not dial once the host became ready again");
     } finally {
+      clearTimeout(chunkTimeout);
       releaseChunk();
       await page.unroute(chunkPattern, holdTerminalChunk);
     }
@@ -740,6 +750,7 @@ async page => {
     await page.emulateMedia({ forcedColors: null });
     await page.getByRole("button", { name: "Create administrator" }).click();
     await page.waitForURL(origin + "/workspaces");
+    await page.locator("a.entry-link").first().waitFor();
     check(setupPosts === 1, "The corrected administrator setup was not submitted exactly once");
     return {
       newWorkspace: { suggestedName, rerolledName, manualName, clearPreserved: true, sameRetryKey, ...newWorkspaceLayout },
@@ -747,6 +758,8 @@ async page => {
       deleteConfirmationContrast: themeRatios,
     };
   } finally {
+    // Stop the dashboard's background queries before removing the API fixtures.
+    await page.goto("about:blank");
     await page.unroute(apiPattern);
     await page.emulateMedia({ colorScheme: null, reducedMotion: null, forcedColors: null });
   }

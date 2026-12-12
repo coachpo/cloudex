@@ -265,7 +265,11 @@ func (s *Service) DisconnectGrant(ctx context.Context, id string) (store.Grant, 
 	if openErr == nil {
 		work, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 		defer cancel()
-		if err := s.clients[g.Channel].Revoke(work, token); err == nil && g.RefreshAttemptID == "" {
+		// A rejected refresh can include a rotation discarded during identity
+		// or scope validation. Revoking the saved token cannot attest to it.
+		rotationUnconfirmed := g.RefreshAttemptID != "" || g.Reason == "refresh_outcome_unknown" ||
+			g.Reason == "grant_identity_or_scope_changed" || g.Reason == "refresh_rejected"
+		if err := s.clients[g.Channel].Revoke(work, token); err == nil && !rotationUnconfirmed {
 			reason = ""
 		}
 	}

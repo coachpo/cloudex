@@ -56,7 +56,7 @@ ssh -N -L 127.0.0.1:1455:127.0.0.1:1455 user@control-plane-host
 ### 添加授权和绑定 Workspace
 
 1. 在 **设置 → Codex 授权** 选择 **Sign in with Codex** 或 **Sign in with ChatGPT**。浏览器回调不可达时，可选 **使用设备码登录 Codex**，前提是个人账号或所在的 ChatGPT workspace 已启用设备码登录。在 Cloudex 发起后打开 OpenAI 验证链接并输入一次性用户码。控制面通过 HTTPS 轮询与换码，管理员电脑无需回环监听或 SSH 隧道。完成任一方式后，回到发起授权的控制台会话，核对并确认账号及适用的 workspace 或应用注册。ChatGPT 若未授予套餐推理权限，按授权行提示对同一注册重新授权。[Codex 设备码启用条件](https://learn.chatgpt.com/docs/auth#preferred-device-code-authentication-beta) · [上游公开支持边界](codex-gateway.md#上游公开支持边界)
-2. 在 **Workspace → Access → Codex 网关** 打开授权设置并选择一份授权。回到 Access 等待容器凭据安装。首次接入远程 Host 时，选择 **从容器检查网关**，确认网关可达并通过鉴权。换绑或轮换后按[恢复授权与凭据](#恢复授权与凭据)重新打开客户端。换绑后已发给旧上游的请求可能仍在执行。
+2. 在 **New workspace → Codex 网关** 选择一份授权，或从已有 Workspace 的 **Access → Codex 网关** 打开授权设置。运行后在 Access 等待容器凭据安装。首次接入远程 Host 时，选择 **从容器检查网关**，确认网关可达并通过鉴权。换绑或轮换后按[恢复授权与凭据](#恢复授权与凭据)重新打开客户端。换绑后已发给旧上游的请求可能仍在执行。
 3. 从工作容器的 Shell 执行 `codex --version` 核对实际运行的版本。交互 `codex`、`codex exec` 和 `codex app-server` 使用工作镜像的启动入口读取当前绑定的模型配置。使用 `-m` 时选择当前目录中的模型 slug。
 
 ```sh
@@ -181,6 +181,6 @@ Workspace 冷启动报 `workspace SSH daemon did not start` 时，先查容器�
 
 停止、重建和 Host 失联时预留继续有效。删除并保留卷时只释放 CPU 和内存。要释放磁盘预留，可在删除 Workspace 时选择清除卷，或稍后打开归属 Host 的 **已保留的工作区卷** 确认清理。若此前已直接在 Docker 清卷，仍可在此确认清理并更新预留。保留的卷也不会自动挂到新 Workspace。
 
-清理尚未派发时，可在同一行选择 **取消清理**。取消后卷和预留继续保留。若清理已派发，等操作结束后再移除 Host。
+Workspace 名称可以复用。清理前通过原 Workspace ID 打开操作历史，核对清单和确认框中的 ID 一致。清理尚未派发时，可在同一行选择 **取消清理**。取消后卷和预留继续保留。若清理已派发，等操作结束后再移除 Host。
 
 需要保留数据时，分别保管控制面数据库、原 `CLOUDEX_MASTER_KEY`、使用 Agent 的 Host 的 Agent 状态卷，以及各 Host 的 Workspace 持久卷。控制台不管理备份。数据库及备份含明文仓库令牌、加密的托管授权和 ChatGPT 注册使用的安装标识。恢复 SSH Gateway、Agent CA 或解密 SSH 直连凭据和上游令牌都需要原主密钥。实例网关凭据仅随当前容器的运行时内存文件存续。项目数据、登录文件和私钥须远离仓库和日志。[控制面卷](../compose.yaml) · [远程 Agent 卷](../compose.agent.yaml) · [删除后的操作历史](workspace-lifecycle.md#删除与历史)

@@ -161,15 +161,18 @@ func (s *Service) refresh(ctx context.Context, id string, epoch int64) error {
 	}
 	g.RefreshAttemptID = store.ID()
 	err = s.Store.BeginGrantRefresh(ctx, id, epoch, g.TokenVersion, g.RefreshAttemptID)
+	// Consume the rejection before reauthorization can publish another epoch.
+	if err == nil && forced {
+		state.mu.Lock()
+		state.forced, state.rejected = tokenMark{epoch, g.TokenVersion}, tokenMark{}
+		state.mu.Unlock()
+	}
 	state.fence.Unlock()
 	if err != nil {
 		return err
 	}
 	if forced {
 		slog.Info("upstream rejected the access token; refreshing the grant once", "grant", id)
-		state.mu.Lock()
-		state.forced, state.rejected = tokenMark{epoch, g.TokenVersion}, tokenMark{}
-		state.mu.Unlock()
 	}
 
 	client := s.clients[g.Channel]
@@ -218,11 +221,20 @@ func (s *Service) refresh(ctx context.Context, id string, epoch int64) error {
 		// exchange it on every request during the proactive refresh window.
 		replacement.RefreshRetryAt = maxTime(replacement.ExpiresAt, time.Now().Add(15*time.Second))
 	}
+	if forced {
+		// Publish the exemption with the new token. A failed early exchange
+		// must not exempt a later, normally refreshed token from 401 recovery.
+		state.mu.Lock()
+		defer state.mu.Unlock()
+	}
 	if err := s.Store.CompleteGrantRefresh(save, replacement, g.RefreshAttemptID); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return errGrantMoved
 		}
 		return err
+	}
+	if forced {
+		state.forced = tokenMark{epoch, g.TokenVersion + 1}
 	}
 	return nil
 }

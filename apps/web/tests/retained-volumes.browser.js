@@ -6,6 +6,8 @@ async page => {
   const inventory = "/hosts/local/retained-volumes";
   const workspace = { workspace_id: "old-workspace", workspace_name: "Archived repo", deleted_at: "2026-01-02T03:04:05Z",
     reserved_disk_bytes: 0, cleanup_can_cancel: false };
+  const duplicate = { ...workspace, workspace_id: "same-name-different-workspace" };
+  let duplicateVisible = false;
   const resources = { cpu_milli: 2000, memory_bytes: 1 << 30, disk_bytes: 0 };
   const host = { id: "local", name: "Local Host", status: "offline", connection_type: "agent", scheduling_state: "enabled",
     scheduling_version: 1, max_operations: 2, max_operations_target: 2, healthy: false, reachable: false,
@@ -26,10 +28,14 @@ async page => {
     if (path === "/settings") return data({ workspace_image: "workspace:fixture", ssh_host: "", ssh_bind: "",
       agent_public_address: "", codex_config_toml: "", codex_agents_md: "" });
     if (path === "/hosts/local" || path === "/hosts/local/capacity") return data(host);
-    if (path === inventory) return data(state === "empty" ? [] : [state === "retained" ? workspace : {
-      ...workspace, cleanup_operation_id: operationID, cleanup_status: state, cleanup_can_cancel: canCancel,
-      ...(state === "failed" ? { cleanup_error: "The project volume is in use." } : {}),
-    }]);
+    if (path === inventory) {
+      const rows = duplicateVisible ? [duplicate] : [];
+      if (state !== "empty") rows.push(state === "retained" ? workspace : {
+        ...workspace, cleanup_operation_id: operationID, cleanup_status: state, cleanup_can_cancel: canCancel,
+        ...(state === "failed" ? { cleanup_error: "The project volume is in use." } : {}),
+      });
+      return data(rows);
+    }
     if (path === inventory + "/old-workspace/purge" && request.method() === "POST") {
       if (request.postDataJSON().confirm !== workspace.workspace_id) throw new Error("Cleanup did not confirm the workspace ID");
       keys.push(request.headers()["idempotency-key"]);
@@ -66,8 +72,8 @@ async page => {
     state = "retained";
     await section.getByText("Archived repo", { exact: true }).waitFor({ timeout: 8000 });
 
-    const trigger = section.getByRole("button", { name: "Purge volumes for Archived repo?" });
-    const cancelCleanup = section.getByRole("button", { name: "Cancel cleanup for Archived repo" });
+    const trigger = section.getByRole("button", { name: /Purge volumes for Archived repo.*old-workspace/ });
+    const cancelCleanup = section.getByRole("button", { name: /Cancel cleanup for Archived repo.*old-workspace/ });
     const dialog = page.getByRole("alertdialog");
     const keep = dialog.getByRole("button", { name: "Keep volumes" });
     const confirm = dialog.getByRole("button", { name: "Purge volumes", exact: true });
@@ -105,13 +111,20 @@ async page => {
     await section.getByText("Disk reservation: 0 B", { exact: false }).waitFor();
     if (await section.getByRole("alert").count()) throw new Error("Confirmed cancellation still showed an unconfirmed request");
     if (cancellations.join(",") !== "cleanup,retry,retry") throw new Error(`Unexpected cancellation requests: ${cancellations}`);
+    duplicateVisible = true;
+    await section.getByRole("button", { name: /Purge volumes for Archived repo.*same-name-different-workspace/ }).waitFor();
+    const history = section.getByRole("link", { name: workspace.workspace_id, exact: true });
+    if (await history.getAttribute("href") !== "/workspaces/" + workspace.workspace_id) throw new Error("Wrong history link");
     await trigger.click();
+    await dialog.getByText(workspace.workspace_id, { exact: true }).waitFor();
+    if (await dialog.getByText(duplicate.workspace_id).count()) throw new Error("Wrong Workspace in confirmation");
     await confirm.click();
     await section.getByText("Queued", { exact: true }).waitFor();
     if (keys.length !== 4 || keys[3] === keys[2]) throw new Error("Purge replayed a cancelled cleanup");
     state = "empty";
-    await section.getByRole("status").filter({ hasText: "Volumes for Archived repo were purged." }).waitFor();
+    await section.getByRole("status").filter({ hasText: "Volumes for Archived repo were purged." }).filter({ hasText: workspace.workspace_id }).waitFor();
     if (await trigger.count()) throw new Error("Completed cleanup still showed the archived workspace");
+    await section.getByText(duplicate.workspace_id, { exact: true }).waitFor();
   } finally {
     await page.unroute(pattern);
   }

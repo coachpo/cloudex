@@ -15,12 +15,16 @@ import { WorkspaceGrantSettings } from "./workspace-grant-settings";
 import { Empty, Facts, Loading, MetaItem, Meter, NotFoundContent, Notice, PageHeader, Status } from "./shared";
 import { hostName, statusName } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
-import { active, api, byteSize, hostPath, hostQuery, hostReady, isNotFound, stamp, workspaceState, wsPath, type Container, type Generation,
+import { active, api, byteSize, hostPath, hostQuery, hostReady, isNotFound, markWorkspaceDeleted, stamp, workspaceState, wsPath, type Container, type Generation,
   type Git, type Metrics, type Operation, type Workspace, type WorkspaceAccess } from "@/lib/api";
 
 const views = [["","overview",LayoutDashboard],["access","access",KeyRound],["git","git",GitCompare],["logs","logs",ScrollText],["settings","settings",Settings2],["terminal","webTerminal",SquareTerminal]] as const;
 function scoped<T>(id:string, suffix:string, interval?:number, enabled=true) {
   return {queryKey:[suffix,id], queryFn:({signal}:{signal:AbortSignal})=>api<T>(wsPath(id)+"/"+suffix, {signal}), refetchInterval:interval, enabled};
+}
+
+function containerQuery<T>(w: Workspace, suffix: string, enabled: boolean, interval?: number) {
+  return { ...scoped<T>(w.id, suffix, interval, enabled), queryKey: [suffix, w.id, w.generation] };
 }
 
 export function WorkspaceDetails({id,view}: {id:string;view:string}) {
@@ -29,17 +33,29 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
   const client=useQueryClient();
   const [deleting,setDeleting]=useState<string>();
   const [latestRequest, setLatestRequest] = useState<{ key: string; view: string; receipt?: LifecycleReceipt }>();
-  // A deleted Workspace stays missing, so its cached record is stale and polling it again cannot help.
-  const q=useQuery({queryKey:["workspace",id],queryFn:()=>api<Workspace>(wsPath(id)),
-    refetchInterval:query=>isNotFound(query.state.error)?false:2000});
-  // A later failure, such as a lost connection, must not bring back the cached record.
-  const [missingSince,setMissingSince]=useState(0);
-  if(isNotFound(q.error)&&q.errorUpdatedAt>missingSince) setMissingSince(q.errorUpdatedAt);
-  const missing=isNotFound(q.error)||(missingSince>0&&q.dataUpdatedAt<=missingSince);
-  const workspace=missing?undefined:q.data;
+  const q=useQuery({
+    queryKey:["workspace",id],
+    queryFn: async ({signal}) => {
+      try {
+        return await api<Workspace>(wsPath(id), {signal});
+      } catch (error) {
+        if (isNotFound(error)) return null;
+        throw error;
+      }
+    },
+    refetchInterval:query=>query.state.data===null?false:2000,
+  });
+  const workspace=q.data;
+  const missing=workspace===null;
   const hostID=workspace?.assigned_host_id??"";
   const host=useQuery({...hostQuery(hostID),enabled:!!hostID});
-  const o=useQuery(scoped<Operation[]>(id,"operations",missing?undefined:1500));
+  const o=useQuery({
+    ...scoped<Operation[]>(id,"operations"),
+    // A cached pre-delete list may not include the final receipt.
+    queryKey: missing ? ["operations", id, "deleted"] : ["operations", id],
+    enabled: !!workspace || missing || q.isError,
+    refetchInterval: query => !missing || query.state.data?.some(op => active(op.status)) ? 1500 : false,
+  });
   const activeOperation=o.data?.find(op=>active(op.status));
   const accessEnabled=!!workspace && view==="access";
   const access=useQuery({ ...scoped<WorkspaceAccess>(id,"access",undefined,accessEnabled),
@@ -60,21 +76,36 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
     }
   },[accessObservation,client,id]);
   const deletion=o.data?.find(op=>op.id===deleting);
-  // The Workspace disappears in the same commit that completes its Delete.
+  // An operation read can recover a lost cancellation receipt. If the
+  // detail read failed, a completed Delete also supersedes its cached data.
+  const removedByHistory = !missing && o.data?.some(op => op.workspace_id === id && (
+    (op.type === "create" && op.status === "cancelled") ||
+    (q.isError && op.type === "delete" && op.status === "succeeded")
+  ));
   const deleted=!!deleting&&(missing||deletion?.status==="succeeded");
-  useEffect(()=>{if(deleted){
-    client.invalidateQueries({queryKey:["workspaces"]});router.replace("/workspaces");
-  }},[deleted,client,router]);
+  useEffect(()=>{
+    if (!deleted && !removedByHistory) return;
+    void client.invalidateQueries({queryKey:["workspaces"]});
+    void markWorkspaceDeleted(client,id).then(()=>{
+      if (deleted) router.replace("/workspaces");
+    });
+  },[deleted,removedByHistory,client,router,id]);
   const crumbs=[{href:"/workspaces",label:t("workspaces")}];
-  if(!workspace){
+  if(!workspace || removedByHistory || deleted){
     // Operation history outlives the Workspace, so it tells a deleted Workspace from an unknown ID.
-    if(missing&&!deleted&&o.data?.length===0) return <NotFoundContent/>;
+    if(missing&&!deleted&&!o.error&&o.data?.length===0) return <NotFoundContent/>;
     return <>
     <PageHeader crumbs={crumbs} title={t("workspace")}/>
     <section className="panel"><div className="section-head"><h2>{t("workspaceState")}</h2></div>
-      {deleted||(missing&&o.data?.length) ? <Empty icon={Trash2}>{t("workspaceDeleted")}</Empty> :
+      {deleted||removedByHistory||(missing&&!o.error&&o.data?.length) ? <Empty icon={Trash2}>{t("workspaceDeleted")}</Empty> :
         missing&&o.error ? <Notice error={o.error} retry={()=>o.refetch()}/> :
-        q.error&&!missing ? <Notice error={q.error} retry={()=>q.refetch()}/> : <Loading label={t("loadingWorkspace")}/>}</section></>;
+        q.error&&!missing ? <Notice error={q.error} retry={()=>q.refetch()}/> : <Loading label={t("loadingWorkspace")}/>}</section>
+    {missing && !deleted && !o.error && o.data && o.data.length > 0 &&
+      <section className="panel" aria-labelledby="deleted-history">
+        <div className="section-head"><h2 id="deleted-history">{t("lifecycleHistory")}</h2><code className="wrap-anywhere">{id}</code></div>
+        <Operations rows={o.data}/>
+      </section>}
+    </>;
   }
   const w=workspace;
   const state=workspaceState(w);
@@ -147,29 +178,30 @@ export function WorkspaceDetails({id,view}: {id:string;view:string}) {
     {view==="terminal" && (terminalMayRemain
       ? <WorkspaceTerminal key={id+":"+w.generation} id={id} canConnect={terminalCanConnect} unavailableMessage={terminalUnavailable}/>
       : <TerminalUnavailable message={terminalUnavailable}/>)}
-    {view==="git" && <GitView id={id} running={running} unreachable={unreachable}/>}
-    {view==="logs" && <LogsView id={id} generation={w.generation} reachable={reachable}/>}
+    {view==="git" && <GitView workspace={w} running={running} unreachable={unreachable}/>}
+    {view==="logs" && <LogsView workspace={w} reachable={reachable}/>}
     {view==="settings" && <WorkspaceSettings workspace={w} busy={busy} lifecycle={lifecycle}/>}
   </>;
 }
 
 function Inspector({workspace:w,running,reachable,children}: {workspace:Workspace;running:boolean;reachable:boolean;children:ReactNode}) {
   const { locale, t } = useT();
-  const c=useQuery(scoped<Container>(w.id,"inspect",5000,w.generation>0&&reachable));
-  const m=useQuery(scoped<Metrics>(w.id,"metrics",5000,running));
+  const c=useQuery(containerQuery<Container>(w,"inspect",w.generation>0&&reachable,5000));
+  const m=useQuery(containerQuery<Metrics>(w,"metrics",running,5000));
   const h=useQuery(scoped<Generation[]>(w.id,"containers",4000));
-  const d=reachable?c.data:undefined;
+  const d=reachable&&!c.error?c.data:undefined;
+  const live=running&&!m.error?m.data:undefined;
   const cpuLimit=w.cpu_milli/10;
   return <div className="two-up">
     <section className="panel"><div className="section-head"><h2>{t("containerInspector")}</h2></div>
-      {running&&m.data && <div className="meters mb-4">
+      {live && <div className="meters mb-4">
         <div className="meter-row">
-          <div className="meter-figures"><span>{t("liveCpu")}</span><strong>{m.data.cpu_percent!=null ? (m.data.cpu_percent / 100).toLocaleString(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }) : "—"}</strong></div>
-          {m.data.cpu_percent != null && <Meter value={m.data.cpu_percent} total={cpuLimit} warnWhenFull label={t("liveCpu")}/>}
+          <div className="meter-figures"><span>{t("liveCpu")}</span><strong>{live.cpu_percent!=null ? (live.cpu_percent / 100).toLocaleString(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }) : "—"}</strong></div>
+          {live.cpu_percent != null && <Meter value={live.cpu_percent} total={cpuLimit} warnWhenFull label={t("liveCpu")}/>}
         </div>
         <div className="meter-row">
-          <div className="meter-figures"><span>{t("liveMemory")}</span><span><strong>{byteSize(m.data.memory_bytes, locale)}</strong> / {byteSize(m.data.memory_limit_bytes, locale)}</span></div>
-          <Meter value={m.data.memory_bytes} total={m.data.memory_limit_bytes} warnWhenFull label={t("liveMemory")}/>
+          <div className="meter-figures"><span>{t("liveMemory")}</span><span><strong>{byteSize(live.memory_bytes, locale)}</strong> / {byteSize(live.memory_limit_bytes, locale)}</span></div>
+          <Meter value={live.memory_bytes} total={live.memory_limit_bytes} warnWhenFull label={t("liveMemory")}/>
         </div>
       </div>}
       <Facts items={[
@@ -178,7 +210,7 @@ function Inspector({workspace:w,running,reachable,children}: {workspace:Workspac
           : t("desiredState", { state: statusName(t, w.desired_state) })],
         [t("limits"),t("resourceLimits", { cpu: (w.cpu_milli / 1000).toLocaleString(locale), memory: w.memory_mb.toLocaleString(locale) })],
         [t("diskReservation"),byteSize(w.disk_bytes, locale)],
-        ...(running&&m.data ? [] : [[t("liveCpu"),null],[t("liveMemory"),null]] as [string, null][]),
+        ...(live ? [] : [[t("liveCpu"),null],[t("liveMemory"),null]] as [string, null][]),
       ]}/>
       {d && <details className="metadata">
         <summary>{t("containerMetadata")}</summary>
@@ -214,23 +246,21 @@ function GitSnapshot({g}: {g:Git}) {
   return <div className="view-grid">
     <Facts items={[["HEAD",<code>{g.head}</code>],[t("workingTree"),g.status?
       <pre className="log" tabIndex={0} role="region" aria-label={t("workingTree")}><code>{g.status}</code></pre>:t("clean")]]}/>
-    {g.patch?<pre className="log" tabIndex={0} role="region" aria-label={t("gitPatch")}><code><Patch text={g.patch}/></code></pre>:<Empty icon={GitCompare}>{t("noTrackedChanges")}</Empty>}
+    {g.patch?<pre className="log" tabIndex={0} role="region" aria-label={t("gitPatch")}><code><Patch text={g.patch}/></code></pre>:!g.truncated&&<Empty icon={GitCompare}>{t("noTrackedChanges")}</Empty>}
     {g.truncated&&<p className="hint"><Info aria-hidden="true"/>{t("truncatedSnapshot")}</p>}
   </div>;
 }
-function GitView({id,running,unreachable}:{id:string;running:boolean;unreachable:boolean}) {
+function GitView({workspace,running,unreachable}:{workspace:Workspace;running:boolean;unreachable:boolean}) {
   const { t } = useT();
-  const q=useQuery(scoped<Git>(id,"git",undefined,running));
+  const q=useQuery(containerQuery<Git>(workspace,"git",running));
   return <section className="panel"><div className="section-head"><h2>{t("workingTree")}</h2><Button variant="outline" size="sm" onClick={()=>q.refetch()} disabled={!running||q.isFetching}><RefreshCw data-icon="inline-start"/>{t("refresh")}</Button></div>
     {!running?<Empty large icon={GitCompare}>{unreachable?t("gitHostUnavailable"):t("gitNeedsStart")}</Empty>:q.error?<Notice error={q.error} retry={()=>q.refetch()}/>:q.data?<GitSnapshot g={q.data}/>:<Loading label={t("readingGitStatus")}/>}
   </section>;
 }
-function LogsView({id,generation,reachable}:{id:string;generation:number;reachable:boolean}) {
+function LogsView({workspace,reachable}:{workspace:Workspace;reachable:boolean}) {
   const { t } = useT();
-  const q=useQuery({
-    ...scoped<{text:string;truncated:boolean}>(id,"logs",undefined,generation>0&&reachable),
-    queryKey:["logs",id,generation],
-  });
+  const { generation } = workspace;
+  const q=useQuery(containerQuery<{text:string;truncated:boolean}>(workspace,"logs",generation>0&&reachable));
   return <section className="panel"><div className="section-head"><h2>{t("containerLogs")}</h2><Button variant="outline" size="sm" onClick={()=>q.refetch()} disabled={!generation||!reachable||q.isFetching}><RefreshCw data-icon="inline-start"/>{t("refresh")}</Button></div>
     {!generation?<Empty large icon={ScrollText}>{t("noContainer")}</Empty>:!reachable?<Empty large icon={ScrollText}>{t("logsHostUnavailable")}</Empty>:q.error?<Notice error={q.error} retry={()=>q.refetch()}/>:q.isPending?<Loading label={t("readingContainerLogs")} rows={6}/>:
       q.data?.text?<pre className="log" tabIndex={0} role="region" aria-label={t("containerLogs")}>{q.data.text}{q.data.truncated?"\n"+t("outputTruncated"):""}</pre>:<Empty icon={ScrollText}>{t("noContainerOutput")}</Empty>}

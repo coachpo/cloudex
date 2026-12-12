@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { api, APIError, mutationOutcomeUnknown, noResponseMessage, readSettings, settingsQuery, submitWorkspaceOperation } from "../lib/api.ts";
+import { api, APIError, cancelOperation, mutationOutcomeUnknown, noResponseMessage, readSettings, settingsQuery, submitWorkspaceOperation } from "../lib/api.ts";
 
 test("a non-envelope success response reports a control-plane error", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json("unexpected response"));
@@ -73,6 +73,18 @@ test("workspace operations require a complete receipt for the requested workspac
   assert.deepEqual(await submitWorkspaceOperation("/workspaces/fixture/rebuild", "POST", {}, "key", "fixture"), receipt);
   response = Response.json({ data: { ...receipt, status: "succeeded" } }, { status: 202 });
   assert.equal((await submitWorkspaceOperation("/workspaces", "POST", {}, "key")).status, "succeeded");
+});
+
+test("cancellation requires the requested operation's cancelled receipt", async (t) => {
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const data of [{}, { id: "another", status: "cancelled" }, { id: "op", status: "queued" }, undefined]) {
+    response = data === undefined ? new Response(null, { status: 204 }) : Response.json({ data });
+    await assert.rejects(cancelOperation("op"), error => mutationOutcomeUnknown(error) && error.message === noResponseMessage);
+  }
+  const data = { id: "op", status: "cancelled" };
+  response = Response.json({ data });
+  assert.deepEqual(await cancelOperation("op"), data);
 });
 
 test("a lost connection reports the control-plane message, and a cancelled read stays cancelled", async (t) => {

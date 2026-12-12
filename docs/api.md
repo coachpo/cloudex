@@ -10,5 +10,5 @@
 
 - 控制台：[管理员账号](api/admin-account.md) · [SSH 公钥](api/ssh-keys.md) · [接入地址与 Codex 启动配置](api/settings.md)
 - Host：[SSH 直连](api/ssh-host.md) · [调度与容量](api/host-scheduling.md) · [默认工作镜像](api/workspace-image.md) · [删除登记](api/host-removal.md)
-- Workspace：[创建、操作回执与重试](workspace-lifecycle.md) · [在途操作总数](api/operation-summary.md) · [保留卷清理](api/retained-volumes.md) · [仓库凭据](api/repository-credentials.md) · [Git 快照](api/git-snapshot.md) · [SSH 接入](workspace-access.md#ssh-接入信息)
+- Workspace：[创建、操作回执与重试](workspace-lifecycle.md) · [初始授权](api/grant-binding.md) · [在途操作总数](api/operation-summary.md) · [删除与历史](workspace-lifecycle.md#删除与历史) · [保留卷清理](api/retained-volumes.md) · [仓库凭据](api/repository-credentials.md) · [Git 快照](api/git-snapshot.md) · [SSH 与终端准入](workspace-access.md)
 - Codex：[授权管理](api/codex-grants.md) · [Workspace 绑定与凭据轮换](api/grant-binding.md) · [容器接入检查](api/gateway-check.md) · [推理网关](api/inference-gateway.md)

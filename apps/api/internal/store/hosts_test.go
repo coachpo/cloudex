@@ -115,6 +115,40 @@ func TestHostEnrollmentIsBoundSingleUseAndRenewable(t *testing.T) {
 	}
 }
 
+func TestAgentDiagnosticEndsWithLease(t *testing.T) {
+	for _, end := range []string{"disable", "expire", "re-enroll"} {
+		t.Run(end, func(t *testing.T) {
+			s, ctx := testStore(t), t.Context()
+			h := connectedHost(t, s, "worker", Resources{CPU: 2000, Memory: gib})
+			if err := s.AgentDegraded(ctx, h.ID, "worker-key", "fixture", 1, "Docker unavailable"); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.Host(ctx, h.ID); err != nil || got.Status != "degraded" || got.ConnectionError == "" {
+				t.Fatalf("missing current diagnostic: %+v %v", got, err)
+			}
+			var err error
+			switch end {
+			case "disable":
+				_, err = s.SetHostScheduling(ctx, h.ID, "disabled")
+			case "expire":
+				_, err = s.db.ExecContext(ctx, "UPDATE host_nodes SET last_heartbeat_unix=? WHERE id=?", hostCutoff(), h.ID)
+			case "re-enroll":
+				if _, err := s.RenewEnrollment(ctx, h.ID, "renewal", time.Now().Add(time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+				err = s.EnrollHost(ctx, h.ID, "renewal", "replacement")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Host(ctx, h.ID)
+			if err != nil || got.Status != "offline" || got.ConnectionError != "" || got.Capacity != h.Capacity {
+				t.Fatalf("after lease ended: status=%q error=%q capacity=%+v err=%v", got.Status, got.ConnectionError, got.Capacity, err)
+			}
+		})
+	}
+}
+
 func TestConfiguredHostDiskSurvivesHeartbeat(t *testing.T) {
 	s, ctx := testStore(t), t.Context()
 	h := connectedHost(t, s, "worker", Resources{CPU: 4000, Memory: 8 * gib, Disk: 12 * gib})
@@ -250,7 +284,7 @@ func TestHostDispatchSkipsOfflineAndAppliesPerHostConcurrency(t *testing.T) {
 	if retried.Target != b1.Target || retried.Attempts != 2 {
 		t.Fatalf("retry used a different generation or lost attempt count: %+v", retried)
 	}
-	if err := s.FailCleanCreate(ctx, b1, "late result"); err != nil {
+	if err := s.FailCleanProvision(ctx, b1, "late result"); err != nil {
 		t.Fatal(err)
 	}
 	row, err := s.WorkspaceReservation(ctx, retried.WorkspaceID)
@@ -309,7 +343,7 @@ func TestReservationSettlementRetainsDiskAndRecoversCleanFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FailCleanCreate(ctx, create, "no artifacts"); err != nil {
+	if err := s.FailCleanProvision(ctx, create, "no artifacts"); err != nil {
 		t.Fatal(err)
 	}
 	check(w, "released")

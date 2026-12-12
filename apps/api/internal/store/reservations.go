@@ -137,7 +137,7 @@ func resolveReservation(ctx context.Context, tx *sql.Tx, id string, keepDisk boo
 	return err
 }
 
-func reacquireReservation(ctx context.Context, tx *sql.Tx, w Workspace, o Operation) error {
+func reacquireReservation(ctx context.Context, tx *sql.Tx, w Workspace, o *Operation) error {
 	v, err := workspaceReservation(ctx, tx, w.ID)
 	if err != nil || v.Status != "released" {
 		return err
@@ -148,6 +148,5 @@ func reacquireReservation(ctx context.Context, tx *sql.Tx, w Workspace, o Operat
 	if _, err = tx.ExecContext(ctx, `UPDATE workspace_reservations SET status='reserved',updated_at=? WHERE workspace_id=?`, now(), w.ID); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE operations SET reacquired_reservation=1 WHERE id=?`, o.ID)
-	return err
+	return tx.QueryRowContext(ctx, `UPDATE operations SET reacquired_reservation=1 WHERE id=? RETURNING reacquired_reservation`, o.ID).Scan(&o.Reacquired)
 }

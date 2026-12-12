@@ -83,8 +83,14 @@ export type GrantBinding = {
 export type RepositoryCredentialStatus = { configured: boolean; username: string };
 export type Operation = {
   id: string; workspace_id: string; type: string; status: string; target_generation: number;
-  attempts: number; error: string; created_at: string; finished_at: string | null;
+  attempts: number; purge: boolean; error: string; created_at: string; finished_at: string | null;
 };
+export async function cancelOperation(operationID: string) {
+  const result = await change<Operation>("/operations/" + encodeURIComponent(operationID) + "/cancel", "POST");
+  if (result?.id !== operationID || result.status !== "cancelled") throw new APIError(200, noResponseMessage);
+  return result;
+}
+
 export type Accepted = { workspace_id: string; operation_id: string; status: string };
 export async function submitWorkspaceOperation(path: string, method: "POST" | "DELETE", body: unknown, key: string, workspaceID?: string) {
   const receipt = await change<Accepted | undefined>(path, method, body, key);
@@ -172,6 +178,12 @@ export const workspaceOrHostNameMaxLength = 64 * 2;
 export const active = (state?: string) => state === "queued" || state === "running";
 export const workspaceState = (w: Workspace) => w.paused && w.observed_state === "stopped" ? "paused" : w.observed_state;
 export const wsPath = (id: string) => "/workspaces/" + encodeURIComponent(id);
+// A confirmed deletion must outlive the detail page and any older in-flight GET.
+export async function markWorkspaceDeleted(client: QueryClient, id: string) {
+  const queryKey = ["workspace", id];
+  await client.cancelQueries({ queryKey, exact: true });
+  client.setQueryData(queryKey, null);
+}
 export const grantBindingPath = (id: string) => wsPath(id) + "/grant-binding";
 export function changeGrantBinding(id: string, grantID: string, revision: number) {
   return api<GrantBinding>(grantBindingPath(id), {

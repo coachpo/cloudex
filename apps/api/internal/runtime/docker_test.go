@@ -412,6 +412,31 @@ func TestEnsureUsesFreshHomeAndExternalWorkspaceVolumes(t *testing.T) {
 	}
 }
 
+func TestCandidateCleanupRequiresExactContainer(t *testing.T) {
+	const name = "/cloudex-fixture-inst-workspace-g1"
+	var removed atomic.Int32
+	d := dockerHTTPFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1.54/containers" + name + "/json":
+			writeWorkspaceInspectForOperation(w, "current", name, container.StateRunning, "create")
+		case "DELETE /v1.54/containers/current":
+			removed.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	spec := Spec{WorkspaceID: "workspace", Generation: 1, CreationOperationID: "create", RemoveContainerID: "previous"}
+	if err := d.Remove(t.Context(), spec); !errors.Is(err, ErrOwnership) || removed.Load() != 0 {
+		t.Fatalf("cleanup of superseded candidate: %v, removals=%d", err, removed.Load())
+	}
+	spec.RemoveContainerID = "current"
+	if err := d.Remove(t.Context(), spec); err != nil || removed.Load() != 1 {
+		t.Fatalf("cleanup of current candidate: %v, removals=%d", err, removed.Load())
+	}
+}
+
 func TestEnsureAdoptsOnlyCandidateCreatedBySameOperation(t *testing.T) {
 	const operationID = "current-operation"
 	const name = "/cloudex-fixture-inst-workspace-g1"

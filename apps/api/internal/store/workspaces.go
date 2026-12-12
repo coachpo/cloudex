@@ -56,10 +56,11 @@ type Operation struct {
 	Error       string  `json:"error"`
 	CreatedAt   string  `json:"created_at"`
 	FinishedAt  *string `json:"finished_at"`
+	Reacquired  bool    `json:"-"`
 }
 
 const workspaceFields = "id,name,image,repo_url,branch,cpu_milli,memory_mb,desired_state,observed_state,paused,start_unverified,generation,error,updated_at,observation_version,assigned_host_id,disk_bytes,project_volume_revision"
-const operationFields = "id,workspace_id,type,status,target_generation,purge,phase,attempts,error,created_at,finished_at,host_id"
+const operationFields = "id,workspace_id,type,status,target_generation,purge,phase,attempts,error,created_at,finished_at,host_id,reacquired_reservation"
 const containerFields = "generation,docker_id,image_id,status,created_at,host_id"
 
 func scanWorkspace(r scanner) (w Workspace, err error) {
@@ -67,7 +68,7 @@ func scanWorkspace(r scanner) (w Workspace, err error) {
 	return
 }
 func scanOp(r scanner) (o Operation, err error) {
-	err = missing(r.Scan(&o.ID, &o.WorkspaceID, &o.Type, &o.Status, &o.Target, &o.Purge, &o.Phase, &o.Attempts, &o.Error, &o.CreatedAt, &o.FinishedAt, &o.HostID))
+	err = missing(r.Scan(&o.ID, &o.WorkspaceID, &o.Type, &o.Status, &o.Target, &o.Purge, &o.Phase, &o.Attempts, &o.Error, &o.CreatedAt, &o.FinishedAt, &o.HostID, &o.Reacquired))
 	return
 }
 func scanContainer(r scanner) (c Container, err error) {
@@ -225,7 +226,7 @@ func (s *Store) Enqueue(ctx context.Context, id, kind string, purge bool, key, h
 			return e
 		}
 		if kind == "rebuild" || kind == "reset" {
-			if e := reacquireReservation(ctx, tx, w, o); e != nil {
+			if e := reacquireReservation(ctx, tx, w, &o); e != nil {
 				return e
 			}
 		}
@@ -345,14 +346,16 @@ func (s *Store) FailUnverifiedStart(ctx context.Context, o Operation, message st
 	return s.finishOp(ctx, o, "", nil, message, true, false)
 }
 
-func (s *Store) FailCleanCreate(ctx context.Context, o Operation, message string) error {
-	if o.Type != "create" || message == "" {
+// FailCleanProvision releases capacity acquired by this operation only after
+// the Host confirms that neither the candidate nor its volumes exist.
+func (s *Store) FailCleanProvision(ctx context.Context, o Operation, message string) error {
+	if (o.Type != "create" && !o.Reacquired) || message == "" {
 		return ErrConflict
 	}
 	return s.finishOp(ctx, o, "", nil, message, false, true)
 }
 
-func (s *Store) finishOp(ctx context.Context, o Operation, state string, c *Container, message string, unverifiedStart, releaseCreate bool) error {
+func (s *Store) finishOp(ctx context.Context, o Operation, state string, c *Container, message string, unverifiedStart, releaseCapacity bool) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		status := "succeeded"
 		if message != "" {
@@ -400,7 +403,7 @@ func (s *Store) finishOp(ctx context.Context, o Operation, state string, c *Cont
 				return e
 			}
 		}
-		if state == "deleted" || releaseCreate {
+		if state == "deleted" || releaseCapacity {
 			if e := resolveReservation(ctx, tx, o.WorkspaceID, state == "deleted" && !o.Purge); e != nil {
 				return e
 			}

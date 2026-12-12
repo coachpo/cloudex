@@ -103,6 +103,11 @@ func scanHost(r scanner) (h Host, err error) {
 		return
 	}
 	h.Reachable = last > hostCutoff()
+	// Agent diagnostics belong to a live lease. SSH failures, in contrast,
+	// explain why a connection could not be established.
+	if !h.Reachable && h.ConnectionType == "agent" {
+		h.ConnectionError = ""
+	}
 	switch {
 	case h.ConnectionType == "agent" && h.certificate == "":
 		h.Status = "enrolling"

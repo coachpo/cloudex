@@ -379,6 +379,34 @@ func TestRuntimeStreamsUseTheAssignedHost(t *testing.T) {
 	}
 }
 
+type candidateRuntime struct{ fakeRuntime }
+
+func (e *candidateRuntime) Remove(_ context.Context, target runtime.Spec) error {
+	if target.RemoveContainerID != e.container.ID {
+		return runtime.ErrOwnership
+	}
+	return nil
+}
+
+func TestAgentCandidateCleanupPreservesExactTarget(t *testing.T) {
+	hub, server, beats := testHub(t, nil)
+	docker := &candidateRuntime{fakeRuntime{container: runtime.Container{ID: "current"}}}
+	startTestAgent(t, server, "remote", Agent{Engine: docker})
+	awaitHeartbeat(t, beats, "remote")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ctx = runtime.WithOperation(ctx, "create", "workspace")
+	engine := hub.Engine("remote")
+	target := runtime.Spec{WorkspaceID: "workspace", Generation: 1, RemoveContainerID: "previous"}
+	if err := engine.Remove(ctx, target); !errors.Is(err, runtime.ErrOwnership) {
+		t.Fatalf("cleanup of superseded candidate: %v", err)
+	}
+	target.RemoveContainerID = docker.container.ID
+	if err := engine.Remove(ctx, target); err != nil {
+		t.Fatalf("cleanup of current candidate: %v", err)
+	}
+}
+
 func TestAgentStartDistinguishesDockerReplyFromTransportLoss(t *testing.T) {
 	for _, tc := range []struct {
 		name string

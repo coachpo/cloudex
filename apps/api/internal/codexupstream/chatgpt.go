@@ -146,7 +146,7 @@ func (c *Client) verifyChatGPTAccess(grant *Grant) bool {
 
 func (c *Client) chatGPTRevoke(ctx context.Context, grant Grant) error {
 	if grant.RefreshToken == "" {
-		return nil
+		return unavailable("revoke")
 	}
 	if !validIssuedClientID(grant.ClientID) {
 		return &UpstreamError{StatusCode: http.StatusConflict, Code: "invalid_client", Stage: "revoke"}

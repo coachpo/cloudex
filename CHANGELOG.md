@@ -2,6 +2,8 @@
 
 ## v0.0.4 之后
 
+- 新建 Workspace 时可直接选择[托管授权](docs/api/grant-binding.md)。从最近操作或保留卷可核对[已删除 Workspace 的操作历史](docs/workspace-lifecycle.md#删除与历史)和删除时的清卷决定。
+- 工作区恢复失败后按实际残留资源结算本次预留；容器换代后，Git 快照和实时指标只展示当前代次的结果。
 - [已保留的工作区卷](docs/operations.md#数据保留)可在 Host 详情页清除，尚未派发的清理可以取消。清理确认后才释放磁盘预留。
 - 重建或重置前会检查原镜像；缺失时保留仍可用的旧容器。发起操作的页面显示异步失败，在途总数也包含最近列表之外的操作。
 - 排队中尚未派发的操作或 SSH 直连 Host 的临时盘点故障不再打断已连接的[网页终端](docs/workspace-access.md#web-terminal)。

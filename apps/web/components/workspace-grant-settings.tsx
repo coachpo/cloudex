@@ -5,13 +5,13 @@ import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { useT } from "@/components/i18n-provider";
 import { GrantActionDialog } from "@/components/grant-action-dialog";
+import { bindingName, GrantOptions } from "@/components/grant-options";
 import { Facts, Loading, Notice, Status } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { change, changeGrantBinding, grantBindingPath, type GrantBinding } from "@/lib/api";
 import {
-  gatewayCredentialPath, grantBindingQuery, grantChannel, grantName,
-  grantsQuery, grantStatusLabels, type ManagedGrant,
+  gatewayCredentialPath, grantBindingQuery, grantsQuery, grantStatusLabels,
 } from "@/lib/grants";
 import { grantProblem, type MessageKey } from "@/lib/i18n";
 
@@ -21,11 +21,6 @@ const readinessLabels = {
   ready: "grantBindingReady",
   unavailable: "grantUnavailable",
 } satisfies Record<GrantBinding["readiness"], MessageKey>;
-
-function bindingName(grant: ManagedGrant) {
-  const identity = grant.upstream_workspace_id || (grant.channel === "chatgpt" ? grant.client_id : "");
-  return [grantName(grant), grantChannel(grant.channel), identity].filter(Boolean).join(" · ");
-}
 
 export function WorkspaceGrantSettings({ id, busy }: { id: string; busy: boolean }) {
   const { t } = useT();
@@ -100,11 +95,7 @@ export function WorkspaceGrantSettings({ id, busy }: { id: string; busy: boolean
               save.reset();
               rotate.reset();
             }}>
-            <option value="">{t("grantBindingUnbound")}</option>
-            {current && !currentGrant && <option value={current} disabled>{current}</option>}
-            {grantList.map(grant => <option key={grant.id} value={grant.id} disabled={grant.status !== "active"}>
-              {bindingName(grant)}{grant.status === "active" ? "" : " · " + t(grantStatusLabels[grant.status])}
-            </option>)}
+            <GrantOptions grants={grantList} selected={selected}/>
           </select>
           {selected !== current && <p className="form-note" id="workspace-grant-effect">
             {t(changeEffect)}

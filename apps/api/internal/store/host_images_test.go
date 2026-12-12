@@ -79,7 +79,7 @@ func TestRebuildAndResetReacquireUsingRecordedImage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.FailCleanCreate(ctx, create, "no artifacts"); err != nil {
+			if err := s.FailCleanProvision(ctx, create, "no artifacts"); err != nil {
 				t.Fatal(err)
 			}
 			const next = "workspace:next"

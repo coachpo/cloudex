@@ -56,8 +56,9 @@ var errHostCertificate = errors.New("SSH host certificates are not supported")
 
 // ParseHostPublicKey parses a single bare OpenSSH public key for pinning.
 func ParseHostPublicKey(value string) (ssh.PublicKey, error) {
-	key, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(value))
-	if err != nil || len(bytes.TrimSpace(rest)) != 0 {
+	line := strings.TrimSpace(value)
+	key, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(line))
+	if err != nil || len(options) != 0 || len(rest) != 0 || strings.ContainsAny(line, "\r\n\x00") || strings.Fields(line)[0] != key.Type() {
 		return nil, errors.New("invalid SSH host public key")
 	}
 	if _, ok := key.(*ssh.Certificate); ok {

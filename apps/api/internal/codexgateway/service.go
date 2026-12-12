@@ -43,8 +43,8 @@ type grantState struct {
 	mu    sync.Mutex
 	route routeSnapshot
 	model modelSnapshot
-	// rejected is the token version the upstream refused; forced is the
-	// version whose refresh that refusal forced.
+	// rejected is the newest refused token. forced is the last version
+	// covered by an early refresh (the original, or its successful replacement).
 	rejected, forced tokenMark
 }
 
@@ -349,7 +349,10 @@ func (s *Service) tokenRejected(id string, epoch, version int64) {
 	state := s.grantState(id)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.forced.epoch == epoch && (state.forced.version == version || state.forced.version+1 == version) {
+	if state.forced.epoch == epoch && version <= state.forced.version {
+		return
+	}
+	if epoch < state.rejected.epoch || (epoch == state.rejected.epoch && version <= state.rejected.version) {
 		return
 	}
 	state.rejected = tokenMark{epoch, version}

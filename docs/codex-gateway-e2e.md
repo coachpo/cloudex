@@ -150,6 +150,8 @@ DOCKER_HOST=unix:///absolute/path/to/test-docker.sock \
 
 ### 受控执行记录
 
+2026-12-12，基于 `23cc43859f204a5b650f8c47eb3767369fdd968d` 的未提交工作区，Go 1.27.4，临时 SQLite 与合成授权。[创建与绑定测试](../apps/api/cmd/server/workspace_grant_test.go)在进程内调用管理 API，使用两渠道回环假上游，确认初始版本 1、模拟容器确认安装后从 `pending` 变为 `ready`、断开后撤销准入且同键仍可回查、新键被拒绝、取消未派发创建后解除引用。[刷新和断开测试](../apps/api/internal/codexgateway/service_test.go)确认提前刷新失败后的正常续期、后续 `401` 恢复、迟到的旧版本拒绝不覆盖新拒绝，以及无法确认远端撤权的两种情况。上述回归通过 `-race`。未运行固定客户端、真实账号、Docker 或分机验收，不更新通过提交。
+
 2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，在独立 Colima Docker 29.5.2 上从固定源码构建 Linux ARM64 补丁镜像。候选镜像通过 `TestPinnedCodexGatewayMatrix/docker` 的 17 项验收及 `TestGatewayCredentialHostRoutes` 的 Agent mTLS 和 SSH 直连两项。启动配置场景确认了并发快照、进程内配置编辑的隔离、清空后的指令，以及恢复同一授权的命名会话及已保存轮次。未运行 Linux AMD64、真实账号或默认沙箱场景。
 
 2026-12-11，基于 `37627024ddf7389530122399939340f47d9cf68e` 的未提交工作区，使用本机 `codex-cli 0.172.0` 与回环假上游运行 `TestPinnedCodexGatewayMatrix/native`，16 项通过，覆盖双渠道 WS/SSE、断流、终态丢失、自动压缩及启动配置。另用 `TestGatewayOnlyForwardsValidatedCompletion` 确认 WS/SSE 不交付格式错误的完成事件。本轮未运行 Docker 或真实账号场景。

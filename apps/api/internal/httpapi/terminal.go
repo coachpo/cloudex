@@ -68,21 +68,34 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	admission, release := context.WithTimeout(ctx, 8*time.Second)
 	var tty runtime.Terminal
 	e = s.Store.AdmitTerminal(admission, ws.ID, ws.Generation, func() error {
-		if err := checkSession(admission); err != nil {
+		// A degraded SSH link can still answer Inspect or finish opening
+		// a PTY. Check both sides of setup, not an already admitted shell.
+		checkAdmission := func() error {
+			if err := checkSession(admission); err != nil || s.Agents == nil {
+				return err
+			}
+			host, err := s.Store.Host(admission, ws.HostID)
+			if err != nil {
+				return err
+			}
+			if !host.Reachable || !host.Healthy {
+				return store.ErrHostOffline
+			}
+			return nil
+		}
+		if err := checkAdmission(); err != nil {
 			return err
 		}
 		opening := ctx
-		opened := func() {}
 		if s.Agents == nil {
-			opening, opened = context.WithTimeout(ctx, 8*time.Second)
+			opening = admission
 		}
-		defer opened()
 		var err error
 		tty, err = s.EngineFor(ws.HostID).Terminal(opening, current.ID)
 		if err != nil {
 			return err
 		}
-		return checkSession(admission)
+		return checkAdmission()
 	})
 	release()
 	if e != nil {
@@ -94,6 +107,8 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close(websocket.StatusPolicyViolation, e.Error())
 		case errors.Is(e, store.ErrBusy):
 			_ = conn.Close(websocket.StatusPolicyViolation, "Workspace is stopped or changing")
+		case errors.Is(e, store.ErrHostOffline):
+			_ = conn.Close(websocket.StatusPolicyViolation, "Workspace Host is unavailable")
 		default:
 			_ = conn.Close(websocket.StatusInternalError, "Could not open workspace shell")
 		}

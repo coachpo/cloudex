@@ -37,6 +37,7 @@ func OperationFromContext(ctx context.Context) (operationID, workspaceID string)
 type Spec struct {
 	WorkspaceID, Image    string
 	CreationOperationID   string
+	RemoveContainerID     string `json:",omitempty"` // Pin failed candidate cleanup to its exact Docker ID.
 	Generation            int
 	ProjectVolumeRevision int
 	CPU, Memory           int64
