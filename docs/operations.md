@@ -11,7 +11,7 @@
 
 ### 投入使用
 
-向外开放入口前，先从本机完成[管理员初始化](#管理员账号)。项目投入使用时更新[环境判定](../AGENTS.md#环境与数据操作)和[迁移基线](../CONTRIBUTING.md#兼容与迁移)。接入真实账号前，核对[上游公开支持边界](codex-gateway.md#上游公开支持边界)与实际部署方式。按 [ADR 0002](adr/0002-workspace-repository-credential.md#复核条件)复核仓库凭据的存储与下发方式。
+向外开放入口前，先从本机完成[管理员初始化](#管理员账号)。项目投入使用时更新[环境判定](../AGENTS.md#环境与凭据)和[迁移基线](../CONTRIBUTING.md#兼容与迁移)。接入真实账号前，核对[上游公开支持边界](codex-gateway.md#上游公开支持边界)与实际部署方式。按 [ADR 0002](adr/0002-workspace-repository-credential.md#复核条件)复核仓库凭据的存储与下发方式。
 
 ### 预构建镜像
 
@@ -40,9 +40,9 @@ docker compose exec api cloudex-server reset-admin
 ### 配置两条网络路径
 
 - **默认 Compose 的本机 Host。** 使用 HTTP 回环控制台且 `CLOUDEX_GATEWAY_ORIGIN` 留空时，Workspace 在 Docker 私网通过 `http://cloudex-gateway:8081` 直连控制面。该端口只在 Workspace 网络监听，服务 `/g/v1`，不发布到宿主机。控制台、SSH Gateway、Agent 和 OAuth 回调在管理网络监听，沿用各自的宿主机端口绑定。
-- **自定义入口与远程 Host。** 将 `CLOUDEX_GATEWAY_ORIGIN` 设为所有需要使用托管授权的容器可解析、可通过受信任 TLS 连接的 HTTPS Origin。留空时优先使用 HTTPS 控制台 Origin。自定义入口将 `/g/v1/` 原路径转给 Go 控制面，允许 WebSocket 升级和长连接，关闭 SSE 缓冲和代理自动重试。远程 Host 需要可达的 HTTPS 入口，不能使用 Compose 的本机网络别名。从工作容器验证 DNS、TLS 和响应流。[配置示例](../.env.example) · [网关接口](api/inference-gateway.md)
+- **自定义入口与远程 Host。** 将 `CLOUDEX_GATEWAY_ORIGIN` 设为所有需要使用托管授权的容器可解析、可通过受信任 TLS 连接的 HTTPS Origin。留空时优先使用 HTTPS 控制台 Origin。控制台自身须使用 HTTPS 或回环 HTTP；非回环 HTTP 控制台默认不启用网关，显式指定 HTTPS 网关也会导致[控制面启动失败](../apps/api/cmd/server/grant_gateway.go)。自定义入口将 `/g/v1/` 原路径转给 Go 控制面，允许 WebSocket 升级和长连接，关闭 SSE 缓冲和代理自动重试。远程 Host 需要可达的 HTTPS 入口，不能使用 Compose 的本机网络别名。从工作容器验证 DNS、TLS 和响应流。[配置示例](../.env.example) · [网关接口](api/inference-gateway.md)
 
-若只启用了默认 Compose 的本机 HTTP 网关，远程 Host 上的 Workspace 仍可创建并使用 SSH、Git 和 Web Terminal，但新增或更改授权绑定会返回 `gateway_not_configured`。先配置该容器可达且信任的 HTTPS 推理入口，再重试绑定。
+若只启用了默认 Compose 的本机 HTTP 网关，在远程 Host 创建 Workspace 时须留空授权，仍可使用 SSH、Git 和 Web Terminal。选择初始授权会使整笔创建被拒绝（`gateway_not_configured`），不会自动退回无授权创建。新增或更改绑定前，先配置该容器可达且信任的 HTTPS 推理入口。
 
 控制面需要能直接连接所选上游的 HTTPS 端点。入口反向代理只负责容器到控制面的链路。
 - **浏览器到授权回调。** 浏览器回调方式默认使用 `http://127.0.0.1:1455/auth/callback`，Compose 只在控制面宿主回环发布。默认端口已占用时，用 `CLOUDEX_OAUTH_CALLBACK_PORT=1457` 并匹配本地隧道。若浏览器运行在另一台机器上且要自动完成回调，请先在浏览器所在机器运行下列命令。SSH 目的地是控制面宿主，工作容器所在的 Docker Host 无需访问回调端口。[手动提交回调 URL](#手动提交回调-url) · [回环回调转发](https://learn.chatgpt.com/docs/auth#fallback-forward-the-localhost-callback-over-ssh)

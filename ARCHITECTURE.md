@@ -27,7 +27,7 @@ Cloudex 由一个控制面管理多台 Docker Host。Agent 模式由 Host 主动
 
 ## 接口与决定
 
-- [HTTP API](docs/api.md)
+- [HTTP API](docs/api.md) · [部署与恢复](docs/operations.md)
 - [双渠道 Codex 网关](docs/codex-gateway.md)
 - [控制台与 Workspace 验收](docs/console-e2e.md) · [Codex 网关验收](docs/codex-gateway-e2e.md)
 - [ADR 0006](docs/adr/0006-dual-channel-codex-gateway.md)记录可丢弃容器、授权、实例凭据和转发权的决策。

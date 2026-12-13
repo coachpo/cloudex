@@ -4,6 +4,8 @@
 
 创建时选择 Host，并提供 `Idempotency-Key`。可以初始化本地 Git 仓库，或按指定分支克隆 HTTPS 仓库，默认分支为 `main`。远程地址须与凭据分开，不能包含查询参数或片段。可选择初始化后是否保持运行。[创建接口](../apps/api/internal/httpapi/workspaces.go)
 
+创建回执丢失时，在[原页面](../apps/web/components/new-workspace.tsx)保持参数和授权选择不变重试。改选授权再提交会发起另一笔创建；即使原授权已断开，也可以按[初始绑定契约](api/grant-binding.md)取回原回执。
+
 容量预览反映最近一次观测。创建时 Host 须健康在线、允许放置、已备妥所选镜像，且有足够的可预留容量。容量不足时，响应给出短缺的资源、请求量和可用量。[放置条件](../apps/api/internal/store/reservations.go) · [错误响应](../apps/api/internal/httpapi/router.go)
 
 可在新建页选择一份已保存的 [Codex 授权](api/grant-binding.md)。默认不绑定。选择授权后，预检失败会拒绝整次创建，不会改为创建未绑定的 Workspace。
@@ -23,7 +25,7 @@
 
 私有仓库可在创建时单独提交用户名和令牌。用相同幂等键重试，若仅令牌发生变化，则返回原操作并保留原令牌。首次 clone 和之后的 fetch、push 都可使用与 HTTPS 主机及端口匹配的凭据，匹配范围包括该主机上的其他仓库。[凭据范围与理由](adr/0002-workspace-repository-credential.md)
 
-保存或清除凭据适用于此后 Create、Rebuild 或 Reset 生成的新容器。同一容器 Stop / Start 继续使用原凭据。需要立即失效时，到代码托管平台吊销令牌。删除 Workspace 或取消未派发的 Create 会清除控制面中的凭据。[凭据接口](api/repository-credentials.md)
+Agent 与 SSH 直连两种 Host 都在 Create、Rebuild 或 Reset 生成的新容器首次启动前应用当前仓库凭据设置。同一容器 Stop / Start 继续使用原凭据。需要立即失效时，到代码托管平台吊销令牌。删除 Workspace 或取消未派发的 Create 会清除控制面中的凭据。[凭据接口](api/repository-credentials.md)
 
 ## Codex 授权和运行实例
 

@@ -38,7 +38,7 @@ CLOUDEX_TEST_CODEX_BIN=/absolute/path/to/codex go test -count=1 -v ./cmd/server 
 
 `native/chatgpt-startup-settings` 和 `docker/chatgpt-startup-settings` 使用同一授权启动两个 App Server，在两次启动之间保存新版配置和指令。[启动配置场景](../apps/api/cmd/server/gateway_startup_acceptance_test.go)核对并发隔离、指令清除与同一命名会话恢复。本机夹具需要 PATH 上的 Python 3.11 或更新版本。
 
-启动器并发回归可单独运行，无需客户端二进制或 Docker：
+回到仓库根目录，启动器并发回归可单独运行，无需客户端二进制或 Docker：
 
 ```sh
 python3 -B -m unittest discover -s docker -p 'test_workspace_codex.py' -v
@@ -54,7 +54,7 @@ go test -count=1 -v ./internal/codexgateway -run '^TestGatewayRebindRestoresComp
 
 ## 镜像与分机验证
 
-使用独立、可丢弃的 Docker daemon。从仓库根目录构建工作镜像。把 `CLOUDEX_TEST_GATEWAY_DNS` 设为工作容器可解析且能够连接到测试进程的 DNS 名或 IPv4 地址，例如 Docker Desktop 提供的 `host.docker.internal`。测试进程使用临时端口和测试 CA，工作容器内通过正式启动器运行客户端。Docker 协议矩阵使用 `danger-full-access`，由可丢弃容器提供工具执行隔离。
+使用独立、可丢弃的 Docker daemon。Go 测试进程须能运行 Docker CLI，且 CLI 与[读取环境变量的 SDK](../apps/api/internal/runtime/docker.go)须连接同一个 daemon；仅切换 CLI context 不足以保证这一点。从仓库根目录构建工作镜像。把 `CLOUDEX_TEST_GATEWAY_DNS` 设为工作容器可解析且能够连接到测试进程的 DNS 名或 IPv4 地址，例如 Docker Desktop 提供的 `host.docker.internal`。测试进程使用临时端口和测试 CA，工作容器内通过正式启动器运行客户端。Docker 协议矩阵使用 `danger-full-access`，由可丢弃容器提供工具执行隔离。
 
 ```sh
 docker build -f docker/Dockerfile.workspace -t cloudex/workspace:local .
@@ -77,7 +77,7 @@ python3 -B -m unittest discover -s apps/api/internal/runtime -p test_gateway_pro
 
 ### 默认 Codex 沙箱
 
-在与目标 Host 使用相同内核和容器安全配置的隔离 Docker daemon 上单独运行。测试用正式 Workspace 容器配置启动镜像，从容器内以 `coder` 用户经正式启动器执行 `codex exec`。由固定版 Codex 选择默认沙箱。通过条件是假上游按顺序收到两步实际工具结果，且客户端收到完成事件。
+在 `apps/api` 目录执行下列 Go 命令，使用与目标 Host 内核和容器安全配置相同的隔离 Docker daemon。测试用正式 Workspace 容器配置启动镜像，从容器内以 `coder` 用户经正式启动器执行 `codex exec`。由固定版 Codex 选择默认沙箱。通过条件是假上游按顺序收到两步实际工具结果，且客户端收到完成事件。
 
 ```sh
 CLOUDEX_TEST_DOCKER=1 CLOUDEX_TEST_GATEWAY_DNS=host.docker.internal \
